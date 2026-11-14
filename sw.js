@@ -2,10 +2,10 @@
    - 앱 파일: 네트워크 우선(항상 최신) → 실패/지연 시 캐시 (오프라인 실행)
    - Firebase SDK(버전 고정 URL): 캐시 우선
    - 그 외 외부 요청(지도·날씨·Firestore 통신)은 건드리지 않음 */
-const CACHE = 'couple-cal-v4';
+const CACHE = 'couple-cal-v5';
 const KEEP = ['couple-cal-ext-v1']; // 외부 라이브러리 캐시는 앱을 업데이트해도 유지
 const SHELL = [
-  './', './index.html', './styles.css', './app.js', './manifest.webmanifest',
+  './', './index.html', './styles.css', './app.js', './manifest.webmanifest', './michelin-kr.json',
   './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png',
 ];
 
@@ -50,6 +50,8 @@ self.addEventListener('fetch', e => {
   const url = new URL(req.url);
   if (url.origin === self.location.origin) e.respondWith(networkFirst(req));
   else if (url.hostname === 'www.gstatic.com' && url.pathname.indexOf('/firebasejs/') === 0) e.respondWith(cacheFirst(req));
+  // 지도 라이브러리(버전 고정)
+  else if (url.hostname === 'cdnjs.cloudflare.com' && url.pathname.indexOf('/ajax/libs/leaflet/1.9.4/') === 0) e.respondWith(cacheFirst(req));
   // 누끼 라이브러리·모델(버전 고정, 약 20MB): 한 번 받으면 다시 받지 않음
   else if ((url.hostname === 'cdn.jsdelivr.net' && url.pathname.indexOf('/npm/@mediapipe/tasks-vision@') === 0) ||
            (url.hostname === 'storage.googleapis.com' && url.pathname.indexOf('/mediapipe-models/') === 0)) e.respondWith(cacheFirst(req));

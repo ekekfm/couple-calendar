@@ -192,7 +192,7 @@ function delDoc(col, id) {
 /* ----- 사진 저장소 -----
    사진은 일정 문서와 따로 'photos'에 저장하고, 일정을 열 때만 불러온다(실시간 구독 X → 무료 한도 절약).
    이 기기 사본은 IndexedDB(localStorage는 5MB 한계라 사진에 부적합). */
-const PHOTO_MAX = 3;
+const PHOTO_MAX = 5;
 const PHOTO_BUDGET = 700000; // dataURL 글자 수. Firestore 문서 1MB 제한 안쪽으로
 const safeImg = s => (typeof s === 'string' && s.length < 1000000 && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(s) ? s : '');
 const photosOf = e => (e && Array.isArray(e.photos)
@@ -872,12 +872,10 @@ function openEventSheet(existing, preset) {
         <label class="field"><span>시간 (선택)</span><input type="time" name="time" value="${esc(e.time)}"></label>
       </div>
       <section class="ph-box">
-        <div class="ph-h"><b>사진</b><small id="ph-count"></small></div>
+        <div class="ph-h"><b>사진</b><small id="ph-count"></small>
+          <button type="button" class="ph-plus" id="ph-pick" data-action="ph-add" aria-label="사진 추가">${ICON.camera}<i>+</i></button>
+        </div>
         <div class="ph-gal" id="ph-row"></div>
-      </section>
-      <section class="ph-box add">
-        <div class="ph-h"><b>사진 추가</b><small>고른 뒤 ✂로 스티커처럼 만들 수 있어요</small></div>
-        <button type="button" class="ph-pick" id="ph-pick" data-action="ph-add"></button>
         <input type="file" accept="image/*" id="ph-input" hidden>
         <div class="ph-edit" id="ph-edit" hidden></div>
       </section>
@@ -922,19 +920,14 @@ function renderPhotoRow() {
   const ps = sheetCtx.photos, ed = sheetCtx.edit;
   const cnt = $('#ph-count'); if (cnt) cnt.textContent = `${ps.length} / ${PHOTO_MAX}`;
   row.innerHTML = ps.length ? ps.map((p, i) => `
-    <div class="ph-card${p.cut ? ' cut' : ''}" style="--r:${[-3, 2, -1.5][i % 3]}deg">
+    <div class="ph-card${p.cut ? ' cut' : ''}" style="--r:${[-3, 2, -1.5, 2.5, -2][i % 5]}deg">
       ${p.data ? `<img src="${p.data}" alt="">` : p.data === '' ? '<span class="ph-miss">불러올 수 없음</span>' : '<i class="ph-load"></i>'}
       ${p.data ? `<button type="button" class="ph-open" data-action="ph-view" data-i="${i}" aria-label="사진 크게 보기"></button>` : ''}
       <button type="button" class="ph-x" data-action="ph-del" data-i="${i}" aria-label="사진 빼기">✕</button>
     </div>`).join('')
-    : '<p class="ph-empty">아직 사진이 없어요. 아래에서 추가해 보세요</p>';
+    : `<p class="ph-empty">${ed ? '사진을 고르는 중이에요' : '오른쪽 위 카메라 버튼으로 사진을 넣어 보세요'}</p>`;
   const pick = $('#ph-pick');
-  if (pick) {
-    const full = ps.length >= PHOTO_MAX;
-    pick.hidden = !!ed;
-    pick.disabled = full;
-    pick.innerHTML = full ? `최대 ${PHOTO_MAX}장까지 넣었어요` : `${ICON.camera}<span>앨범에서 사진 고르기</span>`;
-  }
+  if (pick) { pick.disabled = !!ed; pick.classList.toggle('full', ps.length >= PHOTO_MAX); }
 }
 function makeThumb(src, cut) { // 달력용: 원본은 정사각형으로 잘라 64px, 누끼는 모양 그대로 64px
   return new Promise(res => {
@@ -1368,31 +1361,93 @@ const PRESETS = [
   ['전주 한옥마을', 35.8150, 127.1530], ['경주 황리단길', 35.8377, 129.2098], ['강릉 안목', 37.7716, 128.9475], ['속초', 38.2046, 128.5903],
   ['제주시', 33.4996, 126.5312], ['제주 애월', 33.4625, 126.3096], ['서귀포', 33.2496, 126.5600],
 ].map(p => ({ name: p[0], lat: p[1], lon: p[2] }));
+// nm: Nominatim 검색어 (영어 = 장소 종류로 검색, 한국어 = 이름에 들어간 말로 검색)
 const CATS = {
-  cafe: { label: '카페', r: 1200, terms: ['cafe'] },
-  food: { label: '맛집', r: 1000, terms: ['restaurant'] },
-  sight: { label: '볼거리', r: 4000, terms: ['attraction', 'museum'] },
-  park: { label: '산책', r: 2500, terms: ['park'] },
-  fun: { label: '놀거리', r: 3000, terms: ['cinema', 'theatre'] },
-  bar: { label: '술집', r: 1000, terms: ['bar'] },
+  cafe: { label: '카페', r: 1000, nm: ['cafe', '카페', '베이커리'], br: true },
+  food: { label: '맛집', r: 1000, nm: ['restaurant', '식당', '레스토랑'], ct: true, br: true },
+  michelin: { label: '미쉐린', r: 0, local: true, ct: true, br: true },
+  sight: { label: '볼거리', r: 3000, nm: ['attraction', 'museum', 'gallery'] },
+  park: { label: '산책', r: 2000, nm: ['park', '공원'] },
+  fun: { label: '놀거리', r: 3000, nm: ['cinema', '방탈출', '볼링'] },
+  bar: { label: '술집', r: 1000, nm: ['bar', 'pub', '이자카야'], ct: true },
 };
+const POI = ['amenity', 'shop', 'tourism', 'leisure', 'historic', 'craft', 'club'];
+const RADII = [[500, '500m'], [1000, '1km'], [2000, '2km'], [3000, '3km'], [5000, '5km'], [0, '도시 전체']];
+// [값, 이름, 지도 정보의 음식 종류, 이름으로 알아보는 말, 더 찾아볼 검색어]
+const CUIS_OPTS = [
+  ['', '전체'],
+  ['ko', '한식', /korean/i, /한식|국밥|갈비|찌개|백반|냉면|불고기|칼국수|막국수|비빔밥|한정식|보쌈|족발|곱창|순대|감자탕|설렁탕|곰탕/, ['한식', '국밥', '냉면', '칼국수']],
+  ['ja', '일식', /japanese|sushi|ramen|udon|soba|yakitori|tonkatsu/i, /일식|스시|초밥|라멘|우동|소바|돈카츠|돈까스|이자카야|오마카세|텐동|규동|야키토리|sushi|ramen/i, ['스시', '라멘', '돈카츠', '우동']],
+  ['zh', '중식', /chinese|dim_sum|hot_pot/i, /중식|중화|짜장|짬뽕|마라|딤섬|훠궈|양꼬치|반점/, ['중화', '마라', '양꼬치', '딤섬']],
+  ['it', '이탈리안', /italian|pizza|pasta/i, /파스타|피자|이탈리|트라토리아|오스테리아|피제리아|pizza|pasta|trattoria|osteria/i, ['파스타', '피자', 'pizza', 'pasta']],
+  ['we', '양식', /french|western|steak|american|spanish|european|mediterranean|brunch/i, /스테이크|비스트로|브런치|프렌치|그릴|다이닝|bistro|brunch|steak/i, ['스테이크', '브런치', '비스트로', 'bistro']],
+  ['me', '고기', /barbecue|meat|grill/i, /고기|갈비|삼겹|한우|정육|숯불|구이|목살/, ['고기', '갈비', '삼겹살', '한우']],
+  ['se', '해산물', /seafood|fish/i, /횟집|해물|조개|수산|대게|장어|낙지|해산물|굴/, ['횟집', '해물', '장어', '수산']],
+  ['as', '아시안', /thai|vietnamese|indian|asian|pho/i, /쌀국수|태국|타이|베트남|인도|커리|카레|팟타이|pho|thai/i, ['쌀국수', '태국', '커리', 'pho']],
+  ['bc', '버거·치킨', /burger|chicken/i, /버거|치킨|통닭|burger/i, ['버거', '치킨', 'burger']],
+];
+const AWARDS = [['', '전체'], ['star', '스타'], ['b', '빕 구르망'], ['s', '셀렉티드']];
+const SORTS = [['dist', '가까운 순'], ['name', '이름 순'], ['rank', '등급 순']];
+const AW_LABEL = { 3: '미쉐린 3스타', 2: '미쉐린 2스타', 1: '미쉐린 1스타', b: '빕 구르망', s: '미쉐린 셀렉티드' };
+const AW_RANK = { 3: 0, 2: 1, 1: 2, b: 3, s: 4 };
 const KIND = {
   cafe: '카페', ice_cream: '아이스크림', bakery: '베이커리', pastry: '디저트', confectionery: '디저트', restaurant: '음식점',
   attraction: '명소', museum: '박물관', gallery: '갤러리', viewpoint: '전망대', theme_park: '테마파크', zoo: '동물원', aquarium: '아쿠아리움',
   park: '공원', garden: '정원', cinema: '영화관', theatre: '공연장', arts_centre: '문화공간', bowling_alley: '볼링장',
-  amusement_arcade: '오락실', escape_game: '방탈출', ice_rink: '아이스링크', bar: '바', pub: '펍',
+  amusement_arcade: '오락실', escape_game: '방탈출', ice_rink: '아이스링크', water_park: '워터파크', bar: '바', pub: '펍', biergarten: '비어가든',
 };
 const CUISINE = {
   korean: '한식', japanese: '일식', chinese: '중식', italian: '이탈리안', pizza: '피자', burger: '버거', chicken: '치킨',
-  sushi: '스시', noodle: '면요리', ramen: '라멘', barbecue: '고기구이', seafood: '해산물', western: '양식',
+  sushi: '스시', noodle: '면요리', ramen: '라멘', barbecue: '고기구이', korean_barbecue: '고기구이', seafood: '해산물', western: '양식',
   thai: '태국 음식', vietnamese: '베트남 음식', indian: '인도 음식', mexican: '멕시칸', french: '프렌치', steak_house: '스테이크', dessert: '디저트',
+  coffee_shop: '카페', pasta: '파스타', american: '양식', spanish: '스페인 음식', udon: '우동', soba: '소바', yakitori: '야키토리',
+};
+// 미쉐린 데이터는 영어라서 자주 나오는 말만 한국어로 바꿔 보여 준다
+const M_CUIS = {
+  Contemporary: '컨템퍼러리', Korean: '한식', French: '프렌치', Japanese: '일식', Barbecue: '바비큐', Naengmyeon: '냉면', Chinese: '중식',
+  Italian: '이탈리안', 'Dwaeji-gukbap': '돼지국밥', Gomtang: '곰탕', 'French Contemporary': '프렌치 컨템퍼러리', 'Memil-guksu': '메밀국수',
+  Mandu: '만두', Noodles: '면요리', Ramen: '라멘', Kalguksu: '칼국수', Innovative: '이노베이티브', 'Korean Contemporary': '한식 컨템퍼러리',
+  Vegan: '비건', Sushi: '스시', Thai: '태국 음식', 'Modern Cuisine': '모던 퀴진', Yakitori: '야키토리', Mexican: '멕시칸', Seolleongtang: '설렁탕',
+  'Unagi / Freshwater Eel': '장어', 'Italian Contemporary': '이탈리안 컨템퍼러리', Gejang: '게장', Steakhouse: '스테이크하우스', Bulgogi: '불고기',
+  'Dim Sum': '딤섬', Soba: '소바', Samgyetang: '삼계탕', Asian: '아시안', Taiwanese: '대만 음식', European: '유러피언', 'Meats and Grills': '고기·그릴',
+  Creative: '크리에이티브', 'Fugu / Pufferfish': '복어', Kushiage: '쿠시아게', Doganitang: '도가니탕', 'Mediterranean Cuisine': '지중해식',
+  Vegetarian: '채식', Bibimbap: '비빔밥', Sujebi: '수제비', Chueotang: '추어탕', Dubu: '두부', Udon: '우동',
+};
+const GU_KO = {
+  Gangnam: '강남', Jung: '중', Yongsan: '용산', Songpa: '송파', Haeundae: '해운대', Jongno: '종로', Seongdong: '성동', Suyeong: '수영',
+  Seocho: '서초', Yeongdo: '영도', Busanjin: '부산진', Mapo: '마포', Nam: '남', Yeongdeungpo: '영등포', Saha: '사하', Gwangjin: '광진',
+  Buk: '북', Yeonje: '연제', Dong: '동', Seongbuk: '성북', Gangseo: '강서', Gangdong: '강동', Gwanak: '관악', Dongjak: '동작',
+  Seodaemun: '서대문', Eunpyeong: '은평', Guro: '구로', Geumcheon: '금천', Yangcheon: '양천', Dongdaemun: '동대문', Jungnang: '중랑',
+  Nowon: '노원', Dobong: '도봉', Gangbuk: '강북', Seo: '서', Sasang: '사상', Geumjeong: '금정', Dongnae: '동래', Gijang: '기장',
+};
+const MICH_CITY = {
+  seoul: { ko: '서울', list: 'seoul-capital-area/kr-seoul/restaurants', lat: 37.5665, lon: 126.978 },
+  busan: { ko: '부산', list: 'busan-region/busan_1025838/restaurants', lat: 35.1796, lon: 129.0756 },
 };
 const WX = [
   [0, '☀️', '맑음'], [2, '🌤️', '구름 조금'], [3, '☁️', '흐림'], [48, '🌫️', '안개'], [57, '🌦️', '이슬비'], [67, '🌧️', '비'],
   [77, '🌨️', '눈'], [82, '🌧️', '소나기'], [86, '🌨️', '눈'], [99, '⛈️', '뇌우'],
 ];
-const dv ={ built: false, region: null, cat: 'cafe', status: 'idle', places: [], wx: null, seq: 0, wxSeq: 0 };
+const dv = {
+  built: false, region: null, cat: 'cafe', radius: null, kw: '', cuis: '', award: '', sort: 'dist',
+  status: 'idle', places: [], note: '', pick: -1, wx: null, seq: 0, wxSeq: 0, map: null, layer: null, markers: [],
+};
 const placeCache = {};
+const effRadius = () => (dv.radius == null ? CATS[dv.cat].r : dv.radius);
+const kwSafe = s => String(s || '').replace(/[^\p{L}\p{N} ]/gu, '').replace(/\s+/g, ' ').trim().slice(0, 20);
+(function restoreDateOpts() { // 지난번 검색 조건 이어서 쓰기
+  const o = settings.dateOpts || {};
+  if (CATS[o.cat]) dv.cat = o.cat;
+  if (RADII.some(r => r[0] === o.radius)) dv.radius = o.radius;
+  dv.kw = kwSafe(o.kw);
+  if (CUIS_OPTS.some(c => c[0] === o.cuis)) dv.cuis = o.cuis;
+  if (AWARDS.some(a => a[0] === o.award)) dv.award = o.award;
+  if (SORTS.some(s => s[0] === o.sort)) dv.sort = o.sort;
+})();
+function saveDateOpts() {
+  settings.dateOpts = { cat: dv.cat, radius: dv.radius, kw: dv.kw, cuis: dv.cuis, award: dv.award, sort: dv.sort };
+  saveSettings();
+}
 
 async function fetchT(url, opts, ms) {
   const ctl = new AbortController();
@@ -1408,12 +1463,12 @@ function haversine(aLat, aLon, bLat, bLon) {
 }
 // OpenStreetMap Nominatim: 키 없이 쓰는 대신 요청 간격(초당 1회)을 반드시 지킨다
 let nmChain = Promise.resolve(), nmLast = 0;
-function nominatim(params) {
+function nominatim(path) {
   const run = async () => {
     const gap = nmLast + 1100 - Date.now();
     if (gap > 0) await new Promise(r => setTimeout(r, gap));
     nmLast = Date.now();
-    const res = await fetchT(`https://nominatim.openstreetmap.org/search?format=jsonv2&accept-language=ko&${params}`, {}, 15000);
+    const res = await fetchT(`https://nominatim.openstreetmap.org/${path}${path.indexOf('?') < 0 ? '?' : '&'}format=jsonv2&accept-language=ko`, {}, 15000);
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const arr = await res.json();
     return Array.isArray(arr) ? arr : [];
@@ -1424,6 +1479,25 @@ function nominatim(params) {
 }
 const fmtDist = m => (m < 1000 ? `${Math.max(10, Math.round(m / 10) * 10)}m` : `${(m / 1000).toFixed(1)}km`);
 const enc = encodeURIComponent;
+function fmtPhone(s) {
+  let d = String(s || '').replace(/[^\d+]/g, '');
+  if (d.indexOf('+82') === 0) d = '0' + d.slice(3);
+  d = d.replace(/\D/g, '');
+  if (d.length < 8) return String(s || '');
+  const head = d.indexOf('02') === 0 ? 2 : 3;
+  return `${d.slice(0, head)}-${d.slice(head, d.length - 4)}-${d.slice(-4)}`;
+}
+function koAddr(a) { // Nominatim 주소 → '서울 성동구 성수이로 10 (성수동2가)'
+  if (!a) return '';
+  const city = a.city || a.province || a.state || '';
+  const gu = a.borough || a.city_district || a.county || a.district || '';
+  const dong = a.quarter || a.suburb || a.neighbourhood || a.village || a.town || '';
+  const road = a.road ? a.road + (a.house_number ? ' ' + a.house_number : '') : '';
+  const head = [city, gu !== city ? gu : ''].filter(Boolean).join(' ');
+  if (road) return `${head} ${road}${dong ? ` (${dong})` : ''}`.trim();
+  return [head, dong].filter(Boolean).join(' ');
+}
+const safeWeb = u => (/^https?:\/\/[^\s"'<>]+$/i.test(String(u || '')) ? String(u) : '');
 
 function enterDate() {
   if (!dv.built) {
@@ -1431,61 +1505,69 @@ function enterDate() {
     const r = settings.region;
     dv.region = r && typeof r.lat === 'number' && typeof r.lon === 'number' && r.name ? r : PRESETS[0];
     $('#view-date').innerHTML = `
-      <div class="sec-head"><h2>데이트 장소 찾기</h2></div>
-      <form class="search" data-form="region" novalidate>
-        <input type="search" name="q" placeholder="지역 검색 (예: 연남동, 오사카)" autocomplete="off" enterkeyhint="search" maxlength="40">
-        <button type="submit" class="btn">검색</button>
-      </form>
-      <div class="chips" id="date-presets"></div>
-      <div class="weather" id="date-weather"></div>
+      <div class="sec-head"><h2>데이트 장소</h2></div>
+      <button type="button" class="find-btn" data-action="place-search">
+        <span class="fb-ic">🔍</span>
+        <span class="fb-t"><b>장소 찾기</b><small id="date-cond"></small></span>
+        <span class="fb-go">상세검색</span>
+      </button>
       <div class="chips" id="date-cats"></div>
+      <div class="weather" id="date-weather"></div>
+      <div class="pmap" id="date-map"></div>
       <div class="links" id="date-links"></div>
       <div id="date-list"></div>
-      <div class="credit">장소 © OpenStreetMap 기여자 · 날씨 Open-Meteo</div>`;
+      <div class="credit">장소·지도 © OpenStreetMap 기여자<br>미쉐린 선정 목록: michelin-my-maps (MIT), 2026-11-09 기준 · 날씨 Open-Meteo</div>`;
   }
   renderDateChips();
   if (dv.status === 'idle' || dv.status === 'error') loadPlaces();
+  else requestAnimationFrame(() => renderMap());
   if (!dv.wx) loadWeather();
 }
 function renderDateChips() {
   if (!dv.built) return;
-  const r = dv.region;
-  const custom = PRESETS.some(p => p.name === r.name) ? '' : `<button type="button" class="chip on">${esc(r.name)}</button>`;
-  $('#date-presets').innerHTML = custom + PRESETS.map((p, i) =>
-    `<button type="button" class="chip ${p.name === r.name ? 'on' : ''}" data-action="preset" data-i="${i}">${esc(p.name)}</button>`).join('');
+  const r = dv.region, cat = CATS[dv.cat], rad = effRadius();
+  const cond = [`📍 ${r.name}`, cat.label, (RADII.find(x => x[0] === rad) || [0, ''])[1]];
+  if (dv.cat === 'food' && dv.cuis) cond.push((CUIS_OPTS.find(c => c[0] === dv.cuis) || ['', ''])[1]);
+  if (dv.cat === 'michelin' && dv.award) cond.push((AWARDS.find(a => a[0] === dv.award) || ['', ''])[1]);
+  if (dv.kw) cond.push(`'${dv.kw}'`);
+  $('#date-cond').textContent = cond.filter(Boolean).join(' · ');
   $('#date-cats').innerHTML = Object.keys(CATS).map(k =>
-    `<button type="button" class="chip ${k === dv.cat ? 'on' : ''}" data-action="cat" data-k="${k}">${CATS[k].label}</button>`).join('');
-  const q = `${r.name} ${CATS[dv.cat].label}`;
-  const a = (href, label) => `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>`;
+    `<button type="button" class="chip ${k === dv.cat ? 'on' : ''}" data-action="cat" data-k="${k}">${k === 'michelin' ? '⭐ ' : ''}${CATS[k].label}</button>`).join('');
+  const area = r.name === '내 위치' ? ((dv.places[0] && dv.places[0].area) || '') : r.name;
+  const word = dv.kw || (dv.cat === 'michelin' ? '미쉐린' : cat.label);
+  const q = `${area} ${word}`.trim();
+  const city = nearCity(r);
+  const a = (href, label, cls) => `<a class="${cls}" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>`;
   $('#date-links').innerHTML =
-    a(`https://map.naver.com/p/search/${enc(q)}`, `네이버 지도 · ${q}`) +
-    a(`https://map.kakao.com/?q=${enc(q)}`, `카카오맵 · ${q}`) +
-    a(`https://www.google.com/maps/search/?api=1&query=${enc(q)}`, '구글 지도에서 보기') +
-    a(`https://search.naver.com/search.naver?where=blog&query=${enc(r.name + ' 데이트 코스')}`, '블로그 데이트 코스 후기');
-  const on = $('#date-presets .on');
+    a(`https://map.naver.com/p/search/${enc(q)}`, '네이버 지도', 's-naver') +
+    a(ctUrl(q), '캐치테이블', 's-ct') +
+    a(`https://www.google.com/search?q=${enc('site:bluer.co.kr ' + (area || '') + ' ' + (dv.kw || ''))}`, '블루리본', 's-br') +
+    a(`https://guide.michelin.com/kr/ko/${(city || MICH_CITY.seoul).list}`, `미쉐린 가이드 ${(city || MICH_CITY.seoul).ko}`, 's-mich');
+  const on = $('#date-cats .on');
   if (on && on.scrollIntoView) on.scrollIntoView({ block: 'nearest', inline: 'center' });
 }
+const ctUrl = k => `https://app.catchtable.co.kr/ct/map/search-map?showTabs=true&serviceType=INTEGRATION&keyword=${enc(k)}&keywordSearch=${enc(k)}&isInitSearch=1`;
+function nearCity(r) { // 지역이 서울/부산 근처인지 (미쉐린 목록 링크용)
+  let best = null, bd = Infinity;
+  Object.keys(MICH_CITY).forEach(k => { const c = MICH_CITY[k], d = haversine(r.lat, r.lon, c.lat, c.lon); if (d < bd) { bd = d; best = c; } });
+  return bd < 45000 ? best : null;
+}
 function setRegion(r) {
-  dv.region = r; dv.wx = null;
+  const same = dv.region && dv.region.lat === r.lat && dv.region.lon === r.lon;
+  dv.region = r;
   settings.region = r; saveSettings();
+  if (!same) dv.wx = null;
   if (!dv.built) return;
   renderDateChips();
-  loadWeather();
+  if (!same) loadWeather();
   loadPlaces();
 }
-async function searchRegion(q) {
-  q = String(q || '').trim();
-  if (!q) return;
+async function geocode(q) {
   const hit = PRESETS.find(p => p.name === q);
-  if (hit) { setRegion(hit); return; }
-  toast(`'${q}' 찾는 중…`);
-  try {
-    const arr = await nominatim(`limit=1&q=${enc(q)}`);
-    if (!arr.length || !isFinite(Number(arr[0].lat)) || !isFinite(Number(arr[0].lon))) { toast('지역을 찾지 못했어요. 다른 이름으로 검색해 보세요'); return; }
-    setRegion({ name: q, lat: Number(arr[0].lat), lon: Number(arr[0].lon) });
-  } catch (e) {
-    toast('검색에 실패했어요. 인터넷 연결을 확인해 주세요');
-  }
+  if (hit) return hit;
+  const arr = await nominatim(`search?limit=1&q=${enc(q)}`);
+  if (!arr.length || !isFinite(Number(arr[0].lat)) || !isFinite(Number(arr[0].lon))) return null;
+  return { name: q, lat: Number(arr[0].lat), lon: Number(arr[0].lon) };
 }
 async function loadWeather() {
   const r = dv.region, seq = ++dv.wxSeq, el = $('#date-weather');
@@ -1506,55 +1588,316 @@ async function loadWeather() {
     }).join('');
   } catch (e) { /* 날씨는 부가 정보: 실패해도 조용히 넘어감 */ }
 }
+
+/* ----- 미쉐린 가이드 선정 식당 (앱에 함께 들어 있는 목록) ----- */
+let michP = null;
+function loadMichelin() {
+  if (!michP) {
+    michP = fetchT('./michelin-kr.json', {}, 15000)
+      .then(res => { if (!res.ok) throw new Error('HTTP ' + res.status); return res.json(); })
+      .then(j => (j && Array.isArray(j.items) ? j.items : []));
+    michP.catch(() => { michP = null; });
+  }
+  return michP;
+}
+function michPlace(m, r) {
+  const lat = Number(m.lat), lon = Number(m.lon);
+  if (typeof m.n !== 'string' || !m.n || !isFinite(lat) || !isFinite(lon) || !AW_LABEL[m.aw]) return null;
+  const g = String(m.a || '').match(/([A-Za-z]+)-(gu|gun)\b/);
+  const area = g && GU_KO[g[1]] ? GU_KO[g[1]] + (g[2] === 'gun' ? '군' : '구') : '';
+  const city = (MICH_CITY[m.city] || MICH_CITY.seoul).ko;
+  const cEn = String(m.c || '').split(/,\s*/).filter(Boolean);
+  return {
+    name: m.n.slice(0, 60), kind: cEn.map(c => M_CUIS[c] || c).join(' · ') || '레스토랑', cEn: cEn.join(' '),
+    lat, lon, dist: haversine(r.lat, r.lon, lat, lon),
+    addr: `${city} ${area}`.trim(), addrEn: String(m.a || '').slice(0, 120), area,
+    phone: m.ph ? fmtPhone(m.ph) : '', hours: '', web: '',
+    mich: { aw: m.aw, g: m.g === 1, p: Math.max(0, Math.min(4, Number(m.p) || 0)), u: /^[\w\-/]+$/.test(m.u || '') ? m.u : '' },
+  };
+}
+const awBadge = mi => `<em class="aw aw-${mi.aw}">${mi.aw === 'b' ? '😋' : mi.aw === 's' ? '🍽' : '★'.repeat(Number(mi.aw))} ${esc(AW_LABEL[mi.aw])}</em>${mi.g ? '<em class="aw aw-g">🌿 그린스타</em>' : ''}`;
+
+/* ----- 장소 불러오기 ----- */
+function sortPlaces(list) {
+  if (dv.sort === 'name') list.sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+  else if (dv.sort === 'rank') list.sort((a, b) => ((a.mich ? AW_RANK[a.mich.aw] : 9) - (b.mich ? AW_RANK[b.mich.aw] : 9)) || a.dist - b.dist);
+  else list.sort((a, b) => a.dist - b.dist);
+  return list;
+}
 async function loadPlaces() {
-  const r = dv.region, c = dv.cat, cat = CATS[c];
-  const key = `${r.lat.toFixed(4)},${r.lon.toFixed(4)},${c}`;
+  const r = dv.region, cat = CATS[dv.cat];
   const seq = ++dv.seq;
-  if (placeCache[key]) { dv.places = placeCache[key]; dv.status = 'ok'; renderDateList(); return; }
-  dv.status = 'loading'; renderDateList();
-  const dLat = cat.r / 111000, dLon = dLat / Math.max(0.2, Math.cos(r.lat * Math.PI / 180));
-  const box = [r.lon - dLon, r.lat + dLat, r.lon + dLon, r.lat - dLat].map(n => n.toFixed(5)).join(',');
-  const best = {};
-  let okCount = 0;
-  for (const term of cat.terms) {
+  dv.status = 'loading'; dv.note = ''; dv.pick = -1;
+  renderDateList();
+  let list = null, note = '';
+  if (cat.local) {
     try {
-      const arr = await nominatim(`limit=40&extratags=1&bounded=1&viewbox=${box}&q=${enc(term)}`);
-      okCount++;
+      const items = await loadMichelin();
+      const city = nearCity(r), kw = dv.kw.toLowerCase();
+      const rad = effRadius() || (city ? 45000 : 0); // '도시 전체' = 지금 지역과 같은 도시(서울 또는 부산)
+      list = items.map(m => michPlace(m, r)).filter(p => p &&
+        (!rad || p.dist <= rad) &&
+        (!dv.award || (dv.award === 'star' ? ['1', '2', '3'].indexOf(p.mich.aw) >= 0 : p.mich.aw === dv.award)) &&
+        (!kw || (p.name + ' ' + p.kind + ' ' + p.cEn).toLowerCase().indexOf(kw) >= 0));
+      if (list.length && !city) note = '미쉐린 가이드는 서울·부산만 있어요. 가까운 순으로 보여 드려요.';
+      if (!list.length) note = city ?'조건에 맞는 미쉐린 식당이 없어요. 반경을 넓히거나 등급을 "전체"로 바꿔 보세요.' : '미쉐린 가이드는 서울·부산만 있어요. 지역을 바꾸거나 반경을 "도시 전체"로 해 보세요.';
+    } catch (e) { list = null; }
+  } else {
+    const rad = effRadius() || 5000;
+    const cu = dv.cat === 'food' ? CUIS_OPTS.find(c => c[0] && c[0] === dv.cuis) : null;
+    const key = [r.lat.toFixed(4), r.lon.toFixed(4), dv.cat, rad, dv.kw, cu ? cu[0] : ''].join('|');
+    if (placeCache[key]) list = placeCache[key].slice();
+    else {
+      try {
+        list = await searchPlaces(cat, rad, r, cu, () => seq !== dv.seq);
+        placeCache[key] = list.slice();
+      } catch (e) { list = null; }
+    }
+    if (list && !list.length) note = cu
+      ? `근처에서 '${cu[1]}' 식당을 찾지 못했어요. 반경을 넓히거나 음식 종류를 "전체"로 바꿔 보세요.`
+      : '조건에 맞는 곳이 없어요. 키워드를 바꾸거나 반경을 넓혀 보세요.';
+    else if (list && list.length < 8) note = '지도(OpenStreetMap)에 등록된 곳만 나와서 몇 곳 안 보일 수 있어요. 바로 위 네이버 지도·캐치테이블 버튼으로 더 찾아보세요.';
+  }
+  if (seq !== dv.seq) return; // 그 사이 다른 조건으로 검색했으면 화면은 건드리지 않음
+  if (!list) { dv.status = 'error'; renderDateList(); return; }
+  dv.places = sortPlaces(list); dv.note = note; dv.status = 'ok';
+  renderDateList();
+  renderDateChips();
+  if (state.tab === 'date') renderMap();
+}
+// OpenStreetMap에서 반경 안의 장소를 찾는다. 검색어마다 최대 40곳이라 여러 말로 나눠 찾아 합친다.
+async function searchPlaces(cat, rad, r, cu, stale) {
+  const dLat = rad / 111000, dLon = dLat / Math.max(0.2, Math.cos(r.lat * Math.PI / 180));
+  const box = [r.lon - dLon, r.lat + dLat, r.lon + dLon, r.lat - dLat].map(n => n.toFixed(5)).join(',');
+  const terms = dv.kw ? [dv.kw] : cu ? ['restaurant'].concat(cu[4]) : cat.nm;
+  const best = {};
+  let ok = 0;
+  for (const term of terms) {
+    if (stale()) break;
+    try {
+      const arr = await nominatim(`search?limit=40&extratags=1&addressdetails=1&bounded=1&viewbox=${box}&q=${enc(term)}`);
+      ok++;
       arr.forEach(x => {
-        const name = String(x.name || '').trim(), lat = Number(x.lat), lon = Number(x.lon);
+        if (POI.indexOf(x.category) < 0) return; // 도로·동네 이름 같은 결과는 뺌
+        const name = String(x.name || '').trim().slice(0, 60), lat = Number(x.lat), lon = Number(x.lon);
         if (!name || !isFinite(lat) || !isFinite(lon)) return;
-        const cuisine = CUISINE[String((x.extratags && x.extratags.cuisine) || '').split(';')[0].trim()] || '';
         const dist = haversine(r.lat, r.lon, lat, lon);
-        if (!best[name] || best[name].dist > dist) best[name] = { name, kind: cuisine || KIND[x.type] || cat.label, dist };
+        if (dist > rad) return;
+        const et = x.extratags || {};
+        const cuisRaw = String(et.cuisine || '');
+        if (cu && !(cu[2].test(cuisRaw) || cu[3].test(name))) return;
+        const k = name + '@' + lat.toFixed(3) + ',' + lon.toFixed(3);
+        if (best[k]) return;
+        const a = x.address || {};
+        best[k] = {
+          name, kind: CUISINE[cuisRaw.split(';')[0].trim()] || (cu && cu[1]) || KIND[x.type] || cat.label, lat, lon, dist,
+          addr: koAddr(a) || null, area: a.borough || a.city_district || a.quarter || a.suburb || '',
+          phone: String(et.phone || et['contact:phone'] || '').slice(0, 30),
+          hours: String(et.opening_hours || '').slice(0, 80), web: safeWeb(et.website || et['contact:website']),
+        };
       });
     } catch (e) { /* 한 검색어가 실패해도 나머지 결과는 사용 */ }
   }
-  if (okCount) placeCache[key] = Object.values(best).sort((a, b) => a.dist - b.dist).slice(0, 40);
-  if (seq !== dv.seq) return; // 그 사이 다른 지역/분류를 골랐으면 화면은 건드리지 않음
-  if (okCount) { dv.places = placeCache[key]; dv.status = 'ok'; } else dv.status = 'error';
-  renderDateList();
+  if (!ok) throw new Error('nominatim');
+  return Object.values(best).sort((a, b) => a.dist - b.dist).slice(0, 60);
 }
+const addrText = p => p.addr || '주소 정보 없음 · 지도로 위치를 확인해 주세요';
+
 function renderDateList() {
   const el = $('#date-list');
   if (!el) return;
   if (dv.status === 'loading') { el.innerHTML = '<div class="skel"></div>'.repeat(6); return; }
   if (dv.status === 'error') {
-    el.innerHTML = '<div class="empty">주변 장소를 불러오지 못했어요.<br>위의 지도 버튼으로 바로 검색할 수 있어요.<br><button type="button" class="btn ghost" data-action="reload-places">다시 시도</button></div>';
+    el.innerHTML = '<div class="empty">장소를 불러오지 못했어요.<br>위의 네이버 지도·캐치테이블 버튼으로 바로 찾을 수 있어요.<br><button type="button" class="btn ghost" data-action="reload-places">다시 시도</button></div>';
     return;
   }
-  if (!dv.places.length) {
-    el.innerHTML = '<div class="empty">이 지역은 등록된 장소가 적어요.<br>위의 지도 버튼으로 검색해 보세요.</div>';
-    return;
-  }
-  const rn = dv.region.name;
-  el.innerHTML = dv.places.map((p, i) => `
-    <div class="place" style="animation-delay:${Math.min(i, 10) * 30}ms">
-      <div class="p-main"><b>${esc(p.name)}</b><span>${esc(p.kind)} · ${fmtDist(p.dist)}</span></div>
+  const note = dv.note ? `<p class="d-note">${esc(dv.note)}</p>` : '';
+  if (!dv.places.length) { el.innerHTML = note || '<div class="empty">조건에 맞는 곳이 없어요.</div>'; return; }
+  el.innerHTML = note + `<div class="d-count"><b>${dv.places.length}곳</b> · ${esc(SORTS.find(s => s[0] === dv.sort)[1])}</div>` +
+    dv.places.map((p, i) => `
+    <div class="place${p.mich ? ' mich' : ''}${dv.pick === i ? ' on' : ''}" id="pl-${i}" style="animation-delay:${Math.min(i, 10) * 30}ms">
+      <button type="button" class="p-body" data-action="place-open" data-i="${i}">
+        <span class="p-no">${i + 1}</span>
+        <span class="p-main">
+          <b>${esc(p.name)}</b>${p.mich ? `<span class="p-aw">${awBadge(p.mich)}</span>` : ''}
+          <span class="p-kind">${esc(p.kind)} · ${fmtDist(p.dist)}</span>
+          <span class="p-addr" data-i="${i}">${esc(addrText(p))}</span>
+        </span>
+      </button>
       <div class="p-act">
-        <a class="btn sm ghost" href="https://map.naver.com/p/search/${enc(rn + ' ' + p.name)}" target="_blank" rel="noopener noreferrer">지도</a>
+        <button type="button" class="btn sm ghost" data-action="place-map" data-i="${i}">지도</button>
         <button type="button" class="btn sm" data-action="place-add" data-i="${i}">+ 일정</button>
       </div>
     </div>`).join('');
+}
+
+/* ----- 지도 (Leaflet, 처음 필요할 때 한 번만 내려받음) ----- */
+const LEAF = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/';
+let leafP = null;
+function loadLeaflet() {
+  if (window.L && window.L.map) return Promise.resolve(window.L);
+  if (!leafP) {
+    leafP = new Promise((res, rej) => {
+      if (!$('link[data-leaflet]')) {
+        const css = document.createElement('link');
+        css.rel = 'stylesheet'; css.href = LEAF + 'leaflet.css'; css.dataset.leaflet = '1';
+        document.head.appendChild(css);
+      }
+      const s = document.createElement('script');
+      s.src = LEAF + 'leaflet.js';
+      s.onload = () => (window.L && window.L.map ? res(window.L) : rej(new Error('leaflet')));
+      s.onerror = () => { s.remove(); rej(new Error('leaflet')); };
+      document.head.appendChild(s);
+    });
+    leafP.catch(() => { leafP = null; });
+  }
+  return leafP;
+}
+async function renderMap() {
+  const box = $('#date-map');
+  if (!box || dv.status !== 'ok') return;
+  let L;
+  try { L = await loadLeaflet(); } catch (e) {
+    box.classList.add('off');
+    box.innerHTML = '<div class="map-off">지도를 불러오지 못했어요 · 인터넷 연결을 확인해 주세요</div>';
+    return;
+  }
+  if (state.tab !== 'date' || !box.isConnected) return;
+  const r = dv.region;
+  if (!dv.map) {
+    box.classList.remove('off');
+    box.innerHTML = '';
+    dv.map = L.map(box, { zoomControl: false, scrollWheelZoom: false, attributionControl: true }).setView([r.lat, r.lon], 15, { animate: false });
+    L.control.zoom({ position: 'bottomright' }).addTo(dv.map);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>',
+    }).addTo(dv.map);
+    dv.map.attributionControl.setPrefix(false);
+    dv.layer = L.layerGroup().addTo(dv.map);
+  }
+  dv.map.invalidateSize();
+  dv.layer.clearLayers();
+  dv.markers = [];
+  L.marker([r.lat, r.lon], { icon: L.divIcon({ className: 'pin-me', html: '<i>♥</i>', iconSize: [30, 30], iconAnchor: [15, 15] }), interactive: false, keyboard: false }).addTo(dv.layer);
+  dv.places.forEach((p, i) => {
+    const m = L.marker([p.lat, p.lon], {
+      icon: L.divIcon({ className: 'pin' + (p.mich ? ' mich' : ''), html: `<b><span>${i + 1}</span></b>`, iconSize: [28, 34], iconAnchor: [14, 34] }),
+      title: p.name, riseOnHover: true,
+    }).addTo(dv.layer);
+    m.on('click', () => { pickPlace(i, false); openPlaceSheet(i); });
+    dv.markers[i] = m;
+  });
+  // 결과가 많으면 가까운 25곳이 보이도록. 자동 맞춤은 애니메이션 없이(중간에 멈춰 지도가 비어 보이는 것 방지)
+  const near = dv.places.slice().sort((a, b) => a.dist - b.dist).slice(0, 25);
+  const pts = near.map(p => [p.lat, p.lon]).concat([[r.lat, r.lon]]);
+  if (pts.length > 1) dv.map.fitBounds(pts, { padding: [28, 28], maxZoom: 16, animate: false });
+  else dv.map.setView([r.lat, r.lon], 15, { animate: false });
+}
+function pickPlace(i, fly) {
+  dv.pick = i;
+  document.querySelectorAll('#date-list .place.on').forEach(el => el.classList.remove('on'));
+  const row = $('#pl-' + i);
+  if (row) row.classList.add('on');
+  dv.markers.forEach((m, k) => { const el = m && m.getElement && m.getElement(); if (el) el.classList.toggle('on', k === i); });
+  const p = dv.places[i], m = dv.markers[i];
+  if (fly && p && dv.map) {
+    const box = $('#date-map');
+    if (box) box.scrollIntoView({ behavior: document.hidden ? 'auto' : 'smooth', block: 'center' });
+    dv.map.setView([p.lat, p.lon], Math.max(dv.map.getZoom(), 17), { animate: !document.hidden });
+    if (m && m.setZIndexOffset) m.setZIndexOffset(1000);
+  }
+}
+
+/* ----- 장소 자세히 보기 ----- */
+function placeLinks(p) {
+  const cat = CATS[dv.cat];
+  const area = p.area || (dv.region.name !== '내 위치' ? dv.region.name : '');
+  const q = p.mich && p.phone ? p.phone : `${area} ${p.name}`.trim();
+  const a = (href, label, cls) => `<a class="${cls}" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>`;
+  return [
+    a(`https://map.naver.com/p/search/${enc(q)}`, '네이버 지도', 's-naver'),
+    a(`https://map.kakao.com/?q=${enc(q)}`, '카카오맵', 's-kakao'),
+    cat.ct || p.mich ? a(ctUrl(p.name), '캐치테이블 예약', 's-ct') : '',
+    cat.br || p.mich ? a(`https://www.google.com/search?q=${enc('site:bluer.co.kr ' + p.name)}`, '블루리본 찾기', 's-br') : '',
+    p.mich && p.mich.u ? a(`https://guide.michelin.com/kr/ko/${p.mich.u}`, '미쉐린 가이드', 's-mich') : '',
+    a(`https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lon}`, '구글 지도', 's-google'),
+  ].join('');
+}
+function openPlaceSheet(i) {
+  const p = dv.places[i];
+  if (!p) return;
+  const tel = String(p.phone || '').replace(/[^\d+]/g, '');
+  openSheet(`
+    <div class="pd">
+      <div class="pd-head"><span class="p-no">${i + 1}</span><h3>${esc(p.name)}</h3></div>
+      ${p.mich ? `<div class="pd-aw">${awBadge(p.mich)}</div>` : ''}
+      <p class="pd-kind">${esc(p.kind)} · 여기서 ${fmtDist(p.dist)}${p.mich && p.mich.p ? ` · ${'₩'.repeat(p.mich.p)}` : ''}</p>
+      <div class="pd-addr">
+        <span>📍 <b>${esc(addrText(p))}</b>${p.addrEn ? `<small>${esc(p.addrEn)}</small>` : ''}</span>
+        ${p.addr || p.addrEn ? `<button type="button" class="btn sm ghost" data-action="place-copy" data-i="${i}">복사</button>` : ''}
+      </div>
+      ${tel ? `<a class="pd-row" href="tel:${esc(tel)}">📞 ${esc(p.phone)}</a>` : ''}
+      ${p.hours ? `<p class="pd-row">🕒 ${esc(p.hours)}</p>` : ''}
+      ${p.web ? `<a class="pd-row" href="${esc(p.web)}" target="_blank" rel="noopener noreferrer">🔗 홈페이지</a>` : ''}
+      <div class="pd-links">${placeLinks(p)}</div>
+      <div class="sheet-actions">
+        <button type="button" class="btn ghost" data-action="place-map" data-i="${i}">지도에서 보기</button>
+        <button type="button" class="btn" data-action="place-add" data-i="${i}">+ 데이트 일정</button>
+      </div>
+    </div>`, { place: i });
+}
+
+/* ----- 상세 검색 ----- */
+function openPlaceSearch() {
+  const r = dv.region, rad = effRadius();
+  const radio = (name, val, label, on) => `<label class="pchip"><input type="radio" name="${name}" value="${esc(val)}"${on ? ' checked' : ''}><span>${esc(label)}</span></label>`;
+  openSheet(`
+    <form class="stack ps" data-form="place-search" novalidate>
+      <h3 class="ps-title">🔍 장소 찾기</h3>
+      <div class="field"><span>지역</span>
+        <div class="ps-region">
+          <input type="search" name="q" value="${r.name === '내 위치' ? '' : esc(r.name)}" placeholder="${r.name === '내 위치' ? '📍 현재 위치로 찾아요' : '동네·역 이름 (예: 연남동, 서면역)'}" maxlength="40" autocomplete="off" enterkeyhint="search">
+          <button type="button" class="btn sm ghost" data-action="ps-here">📍 내 위치</button>
+        </div>
+        <div class="pchips ps-presets">${PRESETS.map(p => `<button type="button" class="chip${p.name === r.name ? ' on' : ''}" data-action="ps-preset" data-name="${esc(p.name)}">${esc(p.name)}</button>`).join('')}</div>
+      </div>
+      <div class="field"><span>종류</span><div class="pchips">${Object.keys(CATS).map(k => radio('cat', k, (k === 'michelin' ? '⭐ ' : '') + CATS[k].label, k === dv.cat)).join('')}</div></div>
+      <label class="field"><span>키워드 (이름에 들어간 말)</span><input type="search" name="kw" value="${esc(dv.kw)}" placeholder="예: 파스타, 루프탑, 브런치" maxlength="20" autocomplete="off" enterkeyhint="search"></label>
+      <div class="field only-food"><span>음식 종류 (맛집)</span><div class="pchips">${CUIS_OPTS.map(c => radio('cuis', c[0], c[1], c[0] === dv.cuis)).join('')}</div></div>
+      <div class="field only-mich"><span>미쉐린 등급</span><div class="pchips">${AWARDS.map(a => radio('award', a[0], a[1], a[0] === dv.award)).join('')}</div></div>
+      <div class="field"><span>반경</span><div class="pchips">${RADII.map(x => radio('radius', String(x[0]), x[1], x[0] === rad)).join('')}</div></div>
+      <div class="field"><span>정렬</span><div class="pchips">${SORTS.map(s => `<span class="${s[0] === 'rank' ? 'only-mich' : ''}">${radio('sort', s[0], s[1], s[0] === dv.sort)}</span>`).join('')}</div></div>
+      <p class="ps-hint">· 음식 종류는 가게 이름과 지도 정보로 골라요.<br>· 미쉐린은 서울·부산 선정 식당이에요. "도시 전체"를 고르면 그 도시의 선정 식당이 모두 보여요.<br>· 캐치테이블·블루리본은 장소를 누르면 바로 찾아볼 수 있어요.</p>
+      <div class="sheet-actions">
+        <button type="button" class="btn ghost" data-action="ps-reset">초기화</button>
+        <button type="submit" class="btn">이 조건으로 찾기</button>
+      </div>
+    </form>`, { search: true, here: null });
+}
+async function submitPlaceSearch(f, fd) {
+  const ctx = sheetCtx;
+  const pick = (name, list, fb) => { const v = fd.get(name); return list.some(x => String(x[0]) === v) ? v : fb; };
+  const cat = CATS[fd.get('cat')] ? fd.get('cat') : dv.cat;
+  const radius = Number(pick('radius', RADII, String(effRadius())));
+  const opts = { cat, radius, kw: kwSafe(fd.get('kw')), cuis: pick('cuis', CUIS_OPTS, ''), award: pick('award', AWARDS, ''), sort: pick('sort', SORTS, 'dist') };
+  if (opts.sort === 'rank' && cat !== 'michelin') opts.sort = 'dist';
+  const q = String(fd.get('q') || '').trim().slice(0, 40);
+  let region = dv.region;
+  if (q && q !== dv.region.name) {
+    const btn = f.querySelector('[type="submit"]');
+    btn.disabled = true; btn.textContent = '지역 찾는 중…';
+    try { region = await geocode(q); } catch (e) { region = undefined; }
+    if (btn.isConnected) { btn.disabled = false; btn.textContent = '이 조건으로 찾기'; }
+    if (sheetCtx !== ctx) return;
+    if (region === undefined) { toast('검색에 실패했어요. 인터넷 연결을 확인해 주세요'); return; }
+    if (!region) { toast(`'${q}' 지역을 찾지 못했어요. 다른 이름으로 해 보세요`); shake(f.elements.q); return; }
+  } else if (!q && ctx && ctx.here) region = ctx.here;
+  Object.assign(dv, opts);
+  saveDateOpts();
+  closeLayers(1);
+  setRegion(region);
+  const top = $('#date-map');
+  if (top) whenIdle(() => top.scrollIntoView({ behavior: 'smooth', block: 'start' }));
 }
 
 /* =====================================================================
@@ -1698,7 +2041,12 @@ const actions = {
   },
 
   // 일정 사진
-  'ph-add': () => { const i = $('#ph-input'); if (i && sheetCtx && sheetCtx.photos && sheetCtx.photos.length < PHOTO_MAX) i.click(); },
+  'ph-add': () => {
+    const i = $('#ph-input');
+    if (!i || !sheetCtx || !sheetCtx.photos || sheetCtx.edit) return;
+    if (sheetCtx.photos.length >= PHOTO_MAX) { toast(`사진은 일정마다 ${PHOTO_MAX}장까지 넣을 수 있어요`); return; }
+    i.click();
+  },
   'ph-del': t => {
     const ps = sheetCtx && sheetCtx.photos;
     const p = ps && ps[Number(t.dataset.i)];
@@ -1749,16 +2097,70 @@ const actions = {
     const q = t.dest || t.title;
     closeLayers(layers.length);
     switchTab('date');
-    searchRegion(q);
+    toast(`'${q}' 주변을 찾는 중…`);
+    geocode(String(q).trim().slice(0, 40))
+      .then(r => { if (r) setRegion(r); else toast('여행지를 지도에서 찾지 못했어요. 장소 찾기에서 지역을 입력해 주세요'); })
+      .catch(() => toast('검색에 실패했어요. 인터넷 연결을 확인해 주세요'));
   },
 
   // 데이트
-  'preset': t => { const p = PRESETS[Number(t.dataset.i)]; if (p) setRegion(p); },
-  'cat': t => { if (CATS[t.dataset.k]) { dv.cat = t.dataset.k; renderDateChips(); loadPlaces(); } },
+  'cat': t => {
+    if (!CATS[t.dataset.k]) return;
+    dv.cat = t.dataset.k; dv.radius = null; // 종류마다 알맞은 기본 반경
+    if (dv.sort === 'rank' && dv.cat !== 'michelin') dv.sort = 'dist';
+    saveDateOpts(); renderDateChips(); loadPlaces();
+  },
   'reload-places': () => loadPlaces(),
   'place-add': t => {
     const p = dv.places[Number(t.dataset.i)];
-    if (p) openEventSheet(null, { title: p.name, place: `${dv.region.name} ${p.name}`, type: 'date', owner: 'both' });
+    if (p) openEventSheet(null, { title: p.name, place: ((p.mich ? p.addrEn : p.addr) || `${dv.region.name} ${p.name}`).slice(0, 80), type: 'date', owner: 'both' });
+  },
+  'place-open': t => { const i = Number(t.dataset.i); if (dv.places[i]) { pickPlace(i, false); openPlaceSheet(i); } },
+  'place-map': t => {
+    const i = Number(t.dataset.i);
+    if (!dv.places[i]) return;
+    if (!dv.map) { toast('지도를 불러오는 중이에요'); return; }
+    if (sheetCtx && sheetCtx.place != null) { closeLayers(1); whenIdle(() => pickPlace(i, true)); } else pickPlace(i, true);
+  },
+  'place-copy': t => {
+    const p = dv.places[Number(t.dataset.i)];
+    if (p) copyText((p.mich ? p.addrEn : p.addr) || '', '주소를 복사했어요');
+  },
+  'place-search': () => openPlaceSearch(),
+  'ps-here': t => {
+    const ctx = sheetCtx;
+    if (!navigator.geolocation) { toast('이 기기에서는 위치를 쓸 수 없어요'); return; }
+    t.disabled = true; t.textContent = '찾는 중…';
+    navigator.geolocation.getCurrentPosition(pos => {
+      if (sheetCtx !== ctx || !t.isConnected) return;
+      ctx.here = { name: '내 위치', lat: Number(pos.coords.latitude.toFixed(5)), lon: Number(pos.coords.longitude.toFixed(5)) };
+      const q = t.form && t.form.elements.q;
+      if (q) { q.value = ''; q.placeholder = '📍 현재 위치로 찾아요'; }
+      document.querySelectorAll('.ps-presets .chip.on').forEach(c => c.classList.remove('on'));
+      t.disabled = false; t.textContent = '📍 내 위치 ✓'; t.classList.add('on');
+    }, err => {
+      if (!t.isConnected) return;
+      t.disabled = false; t.textContent = '📍 내 위치';
+      toast(err && err.code === 1 ? '위치 권한을 허용해 주세요 (설정 → 개인정보 → 위치)' : '현재 위치를 찾지 못했어요');
+    }, { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 });
+  },
+  'ps-preset': t => {
+    const f = t.closest('form'), q = f && f.elements.q;
+    if (!q) return;
+    q.value = t.dataset.name || '';
+    if (sheetCtx) sheetCtx.here = null;
+    const here = f.querySelector('[data-action="ps-here"]');
+    if (here) { here.textContent = '📍 내 위치'; here.classList.remove('on'); }
+    f.querySelectorAll('.ps-presets .chip').forEach(c => c.classList.toggle('on', c === t));
+  },
+  'ps-reset': t => {
+    const f = t.closest('form');
+    if (!f) return;
+    const cat = (f.querySelector('input[name="cat"]:checked') || {}).value;
+    const set = (name, v) => { const el = f.querySelector(`input[name="${name}"][value="${v}"]`); if (el) el.checked = true; };
+    f.elements.kw.value = '';
+    set('cuis', ''); set('award', ''); set('sort', 'dist');
+    set('radius', String(CATS[cat] ? CATS[cat].r : 1000));
   },
 
   // 설정
@@ -1864,11 +2266,9 @@ const forms = {
     f.elements.text.value = ''; f.elements.time.value = '';
     f.elements.text.focus();
   },
-  region: (f, fd) => {
-    const q = String(fd.get('q') || '').trim();
-    if (!q) { shake(f.elements.q); return; }
-    f.elements.q.blur();
-    searchRegion(q);
+  'place-search': (f, fd) => {
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    submitPlaceSearch(f, fd);
   },
   connect: (f, fd) => {
     const text = String(fd.get('cfg') || '');
