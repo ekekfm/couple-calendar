@@ -14,7 +14,7 @@
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/png" href="./icons/icon-192.png">
 <link rel="apple-touch-icon" href="./icons/icon-180.png">
-<link rel="stylesheet" href="./styles.css?v=10">
+<link rel="stylesheet" href="./styles.css?v=11">
 </head>
 <body>
 <div id="app">
@@ -22,7 +22,7 @@
   <header class="top">
     <div class="brand">
       <div class="names" id="hdr-names">우리 캘린더</div>
-      <div class="dday" style="display:flex;align-items:center;gap:8px"><span id="hdr-dday"></span><button type="button" id="app-reload" title="새로고침" aria-label="앱 버전 10, 눌러서 새로고침" style="font-size:11px;padding:3px 7px;border:1px solid var(--line);border-radius:8px">v10 ↻</button></div>
+      <div class="dday" style="display:flex;align-items:center;gap:8px"><span id="hdr-dday"></span><button type="button" id="app-reload" title="새로고침" aria-label="앱 버전 11, 눌러서 새로고침" style="font-size:11px;padding:3px 7px;border:1px solid var(--line);border-radius:8px">v11 ↻</button></div>
     </div>
     <button type="button" class="sync" id="hdr-sync" data-action="go-settings" data-s="local"><i class="dot"></i><span></span></button>
   </header>
@@ -46,7 +46,7 @@
 <div id="toast" role="status" aria-live="polite"></div>
 
 <noscript><p style="padding:24px">이 앱은 자바스크립트가 켜져 있어야 동작해요.</p></noscript>
-<script src="./app.js?v=10" defer></script>
+<script src="./app.js?v=11" defer></script>
 <script>
 document.getElementById('app-reload').addEventListener('click', () => location.reload());
 if ('serviceWorker' in navigator) {
