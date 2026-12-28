@@ -2214,7 +2214,7 @@ const AREAS = [
 
 /* ----- 자동 추천 코스: 한 지역의 OSM 후보로 세 단계 조합 ----- */
 const COURSE_STAGES = ['관광지·명소', '카페·디저트', '맛집·술집'];
-const COURSE_RAD = 2500, SIGHT_RAD = 5000, COURSE_CRITERIA = 4;
+const COURSE_RAD = 2500, SIGHT_RAD = 5000, COURSE_CRITERIA = 5;
 const COURSE_COLOR = '#285cb8';
 const courseHash = text => {
   let h = 2166136261;
@@ -2320,6 +2320,30 @@ function stageFor(tags) {
   return touristType(tags) ? 0 : -1;
 }
 const normalName = s => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+// 데이트 코스에만 적용. 장소 찾기의 전체 결과는 그대로 유지.
+const DATE_CHAINS = /스타벅스|starbucks|메가(?:mgc)?커피|메가엠지씨|megacoffee|megamgc|컴포즈|composecoffee|빽다방|paiks?coffee|이디야|ediya|투썸플레이스|투썸|atwosomeplace|할리스|hollys|탐앤탐스|tomntoms|더벤티|theventi|텐퍼센트|tenpercentcoffee|매머드커피|매머드익스프레스|mammothcoffee|커피베이|coffeebay|커피빈|thecoffeebean|공차|gongcha|쥬씨|juicycoffee|요거프레소|yogerpresso|카페베네|caffebene|바나프레소|banapresso|카페봄봄|더리터|theliter|감성커피|커피에반하다|하삼동커피|읍천리382|폴바셋|paulbassett|블루보틀|bluebottle|파리바게뜨|파리바게트|parisbaguette|뚜레쥬르|뚜레주르|touslesjours|던킨|dunkin|배스킨라빈스|베스킨라빈스|baskinrobbins|크리스피크림|krispykreme|맥도날드|mcdonald|버거킹|burgerking|롯데리아|lotteria|맘스터치|momstouch|서브웨이|써브웨이|subway|김밥천국|김밥나라|김가네|역전할머니맥주|새마을식당|홍루이젠|고봉민|본죽|본도시락|한솥|봉구스|홍콩반점|역전우동|새마을식당|미정국수|백다방|명륜진사갈비|엽기떡볶이|신전떡볶이|죠스떡볶이|고피자|피자스쿨|도미노피자|피자헛|bbq치킨|비비큐|bhc치킨|교촌치킨|굽네치킨|노랑통닭|아웃백|outback|빕스|vips|애슐리|ashley|쿠우쿠우|샤브올데이|두끼|보드람치킨|kfc|gs25|cu편의점|세븐일레븐|ministop/iu;
+const DATE_GENERIC = /^(카페|커피숍|커피|디저트|베이커리|빵집|식당|음식점|분식|김밥|술집|호프|restaurant|cafe|coffee|bakery|bar|pub)$/i;
+function dateVenueOK(name, tags = {}) {
+  const n = String(name || '').trim();
+  const branded = [n, tags.brand, tags.operator, tags.network].filter(Boolean).map(normalName).join(' ');
+  return !!n && !DATE_GENERIC.test(n) && !DATE_CHAINS.test(branded)
+    && !/^(private|no)$/.test(tags.access || '') && tags.dine_in !== 'no' && tags.takeaway !== 'only'
+    && !/^(yes|permanently_closed)$/.test(tags.disused || tags.abandoned || tags.closed || '')
+    && !/^(closed|disused|abandoned)$/.test(tags.amenity || '');
+}
+function dateVenueFeatures(t, stage) {
+  const details = [t.cuisine,t.speciality,t.description,t['description:ko'],t.name,t['name:ko']].filter(Boolean).join(' ');
+  const reasons = [];
+  if (stage === 1 && /specialty|speciality|dessert|cake|pastry|bakery|brunch|roastery|스페셜티|로스터리|수제|디저트|베이커리|브런치|케이크|푸딩|한옥/i.test(details + ' ' + (t.shop || ''))) reasons.push('디저트·브런치·특화 카페');
+  if (stage === 2 && /wine|cocktail|fine.dining|italian|french|bistro|steak|seafood|sushi|와인|칵테일|다이닝|비스트로|양식|파스타|스테이크|오마카세/i.test(details)) reasons.push('특색 있는 식사·주류');
+  if (t.outdoor_seating === 'yes' || t['seating:outdoor'] === 'yes') reasons.push('야외 좌석 등록');
+  if (/terrace|rooftop|lake.view|sea.view|garden|테라스|루프탑|정원|한옥|바다뷰|리버뷰/i.test(details)) reasons.push('공간 특색 단서');
+  if (t['contact:instagram'] || t.instagram) reasons.push('인스타그램 정보 등록');
+  return reasons;
+}
+const cachedDateOK = s => !!s && dateVenueOK(s.name);
+const dateQuality = s => s.source === '기존 큐레이션' ? 3300 :
+  s.source === '미쉐린' ? 3500 : Math.min(2500, (Array.isArray(s.dateFeatures) ? s.dateFeatures.length : 0) * 850);
 function samePlace(a, b) {
   return a.id === b.id || (normalName(a.name) === normalName(b.name) &&
     haversine(a.lat, a.lng, b.lat, b.lng) < 150);
@@ -2343,10 +2367,16 @@ function osmCourseStop(e, region) {
   const t = e.tags || {}, stage = stageFor(t);
   const lat = Number(e.lat ?? e.center?.lat), lon = Number(e.lon ?? e.center?.lon);
   if (stage < 0 || !Number.isFinite(lat) || !Number.isFinite(lon) || haversine(region.lat, region.lon, lat, lon) > (stage === 0 ? SIGHT_RAD : COURSE_RAD)) return null;
+  if (stage > 0 && !dateVenueOK(t['name:ko'] || t.name, t)) return null;
   const kind = stage === 0 ? touristType(t) : (KIND[t.amenity] || KIND[t.shop] || COURSE_STAGES[stage]);
   const addr = [t['addr:city'], t['addr:district'], t['addr:street'], t['addr:housenumber']].filter(Boolean).join(' ');
   const s = makeCourseStop({ name: t['name:ko'] || t.name, lat, lon, kind, addr,
     hours: t.opening_hours, phone: t.phone || t['contact:phone'], sightEligible: stage === 0 }, stage, 'osm-' + e.type + '-' + e.id, 'OpenStreetMap');
+  if (s && stage > 0) {
+    s.dateFeatures = dateVenueFeatures(t, stage);
+    if (s.dateFeatures.length) s.desc = s.dateFeatures.join(' · ') + ' (지도 등록 정보). 최근 분위기·후기는 아래에서 확인해 주세요.';
+    else s.desc = '개성 있는 데이트 장소 후보 · 사진과 최근 후기를 확인해 보세요.';
+  }
   return s ? { stage, stop: s } : null;
 }
 function uniquePool(list) {
@@ -2380,7 +2410,7 @@ async function loadCoursePool(region) {
   if (nearCity(region)) {
     try {
       const m = (await loadMichelin()).map(x => michPlace(x, region)).filter(x => x && x.dist <= COURSE_RAD);
-      const ms = m.map(p => makeCourseStop(p, 2, 'mich-' + courseHash(p.name + p.lat.toFixed(4) + p.lon.toFixed(4)), '미쉐린'));
+      const ms = m.filter(p => dateVenueOK(p.name)).map(p => makeCourseStop(p, 2, 'mich-' + courseHash(p.name + p.lat.toFixed(4) + p.lon.toFixed(4)), '미쉐린'));
       // 미쉐린 후보를 먼저 넣어 OSM과 중복될 때 출처를 보존한다.
       pool[2] = ms.concat(pool[2]);
     } catch (e) { /* 부가 후보가 없더라도 OSM은 유지 */ }
@@ -2391,14 +2421,17 @@ async function loadCoursePool(region) {
     const isSight = i === 0 && ['seongsu-1','yeonnam-1','euljiro-1','seochon-1'].includes(s.id);
     if ((i !== 0 || isSight) && haversine(region.lat, region.lon, s.lat, s.lng) <= (i === 0 ? SIGHT_RAD : COURSE_RAD)) {
       const cur = makeCourseStop({ ...s, lon: s.lng, kind: isSight ? '대표 관광·산책 명소' : s.cat, hours: '', sightEligible: isSight }, i, s.id, '기존 큐레이션');
-      if (cur) pool[i].push(cur);
+      if (cur && (i === 0 || cachedDateOK(cur))) {
+        if (i > 0) cur.desc = '기존 데이트 큐레이션 · 특색 있는 카페/식당 후보. 최신 사진과 후기는 방문 전 확인해 주세요.';
+        pool[i].unshift(cur);
+      }
     }
   }));
   const savedRoutes = getAuto(region.id).routes;
   const previous = Array.isArray(savedRoutes) ? savedRoutes : [];
-  previous.forEach(r => (r && Array.isArray(r.stops) ? r.stops : []).forEach((s, i) => { if (s && i < 3 && (i !== 0 || cachedSightOK(s))) pool[i].push(s); }));
+  previous.forEach(r => (r && Array.isArray(r.stops) ? r.stops : []).forEach((s, i) => { if (s && i < 3 && (i === 0 ? cachedSightOK(s) : cachedDateOK(s))) pool[i].push(s); }));
   const result = { pool: pool.map((list, i) => uniquePool(list).sort((a,b) =>
-    (i === 2 ? Number(b.source === '미쉐린') - Number(a.source === '미쉐린') : 0) ||
+    (i > 0 ? dateQuality(b) - dateQuality(a) : 0) ||
     haversine(region.lat, region.lon, a.lat, a.lng) - haversine(region.lat, region.lon, b.lat, b.lng)).slice(0, 24)),
     osmOK };
   if (osmOK) cs.pools.set(region.id, result);
@@ -2408,7 +2441,7 @@ const routeKey = r => r.stops.map(s => s.id).join('|');
 const cachedSightOK = s => !!s && s.sightEligible === true && sightNameOK(s.name) &&
   (s.cat !== '공연·전시 공간' || /아트홀|미술관|박물관|갤러리|전시관|공연장|예술회관|예술의전당|문화예술|art hall|theat(re|er)|gallery|concert/i.test(s.name));
 function buildAutoRoutes(pool, locks = {}, previous = null, randomize = false) {
-  const stages = pool.map((list, i) => locks[i] ? [locks[i]] : uniquePool(i === 0 ? list.filter(cachedSightOK) : list));
+  const stages = pool.map((list, i) => locks[i] ? [locks[i]] : uniquePool(i === 0 ? list.filter(cachedSightOK) : list.filter(cachedDateOK)));
   if (stages.some(l => !l.length)) return [];
   const candidates = [];
   for (const a of stages[0]) for (const b of stages[1]) for (const c of stages[2]) {
@@ -2417,7 +2450,7 @@ function buildAutoRoutes(pool, locks = {}, previous = null, randomize = false) {
     const dist = haversine(a.lat,a.lng,b.lat,b.lng) + haversine(b.lat,b.lng,c.lat,c.lng);
     const qualityPenalty = a.cat === '관광 명소' || a.cat === '명소' ? 600 : a.cat === '공연·전시 공간' ? 300 : 0;
     const changed = previous ? stops.filter((s,i) => !locks[i] && !samePlace(s, previous.stops[i])).length : 0;
-    candidates.push({ stops, dist, changed, score: dist + qualityPenalty + (randomize ? Math.random()*1800 : 0) });
+    candidates.push({ stops, dist, changed, score: dist + qualityPenalty - dateQuality(b) - dateQuality(c) + (randomize ? Math.random()*1200 : 0) });
   }
   candidates.sort((a,b) => (randomize ? b.changed-a.changed : 0) || a.score-b.score);
   const result = [], used = [new Set(),new Set(),new Set()];
@@ -2508,7 +2541,7 @@ function toggleCourseLock(index) {
   const r = currentRegion(), route = currentRoutes()[cs.route];
   if (!r || !route || ![0,1,2].includes(index) || cs.status === 'loading') return;
   const locks = { ...(getAuto(r.id).locks || {}) };
-  const legacySightUnlocked = index === 0 && locks[0] && locks[0].sightEligible !== true;
+  const legacySightUnlocked = !!locks[index] && (index === 0 ? !cachedSightOK(locks[index]) : !cachedDateOK(locks[index]));
   if (locks[index]) delete locks[index]; else locks[index] = route.stops[index];
   // 잠금 직후에도 다른 탭에서 잠긴 장소가 바뀌지 않도록 전체 후보를 다시 조합한다.
   const pool = [[],[],[]];
@@ -2588,7 +2621,7 @@ function buildCoursePane() {
         <textarea id="dc-memo" maxlength="500" placeholder="예: 주말 3시에 만나기, 저녁 웨이팅 미리 확인하기"></textarea>
         <p class="dc-memo-hint">입력하면 둘 다 보이게 자동 저장돼요.</p>
       </section>
-      <p class="dc-source">장소·좌표 © OpenStreetMap 기여자 · 미쉐린 목록(2026-11-09 기준) · 일부 기존 큐레이션<br>거리: 직선거리 합산(실제 도보 경로와 다름). 영업·예약은 방문 전 확인.</p>
+      <p class="dc-source">장소·좌표 © OpenStreetMap 기여자 · 미쉐린 목록(2026-11-09 기준) · 일부 기존 큐레이션<br>거리: 직선거리 합산(실제 도보 경로와 다름). 추천 코스는 SNS 실시간 인기 순위가 아닌 장소 정보 기반이며, 최근 사진·후기와 영업·예약은 방문 전 확인.</p>
     </div>`;
 }
 
@@ -2749,15 +2782,15 @@ function renderCourse() {
   const faved = isAreaFav(area.id);
   const hero = $('#dc-hero');
   if (hero) hero.innerHTML = `<div class="dc-hero-top"><div>
-      <h3>${esc(area.name)}</h3><p class="dc-hero-vibe">관광 명소 → 카페 → 맛집, 둘이 가볼 만한 데이트</p></div>
+      <h3>${esc(area.name)}</h3><p class="dc-hero-vibe">관광 명소 → 개성 있는 카페 → 특색 있는 맛집</p></div>
       <button type="button" class="dc-hero-fav" data-action="dc-fav" data-area="${esc(area.id)}" aria-label="이 지역 찜하기" aria-pressed="${faved}">${faved ? '♥' : '♡'}</button></div>
-      <div class="dc-hero-facts"><span>📍 관광지 최대 5km · 카페·맛집 2.5km</span><span>🔒 ${Object.keys(locks).length}곳 잠금</span></div>`;
+      <div class="dc-hero-facts"><span>📍 대형 프랜차이즈 제외 · 개성 있는 장소 우선</span><span>🔒 ${Object.keys(locks).length}곳 잠금</span></div>`;
   const status = $('#dc-course-status');
   const shuffle = $('[data-action="dc-shuffle"]');
   if (shuffle) shuffle.disabled = cs.status === 'loading' || Object.keys(locks).length === 3;
   status.textContent = (cs.status === 'loading' ? '주변 장소를 찾고 있어요…' : routes.length ?
     routes.length + '개 경로 · 잠금은 이 지역의 모든 조합에 유지돼요.' :
-    '관광 명소·카페·맛집을 모두 찾기 어려워요. 인근 지역을 검색하거나 다시 시도해 보세요.') + (cs.note ? ' ' + cs.note : '') + (locks[0] && locks[0].sightEligible !== true ? ' 기존에 잠근 장소는 유지해요. 관광지로 바꾸려면 잠금을 풀고 랜덤 뽑기를 눌러 주세요.' : '');
+    '조건에 맞는 관광 명소·카페·맛집 후보가 부족해요. 체인점으로 채우지 않으니 인근 지역을 검색하거나 다시 시도해 보세요.') + (cs.note ? ' ' + cs.note : '') + (Object.entries(locks).some(([i,s]) => Number(i) === 0 ? !cachedSightOK(s) : !cachedDateOK(s)) ? ' 기존에 잠근 장소는 유지해요. 새 추천 기준으로 바꾸려면 잠금을 풀고 랜덤 뽑기를 눌러 주세요.' : '');
   $('#dc-routes').innerHTML = routes.map((r,i) => `<button type="button" class="dc-route${i === cs.route ? ' on' : ''}" role="tab" aria-selected="${i === cs.route}" data-action="dc-route" data-route="${i}">
     <b>코스 ${i+1}</b><small>${fmtDist(r.distance || 0)} · 직선 합</small><span>${r.stops.map(s=>esc(s.name)).join(' → ')}</span></button>`).join('');
   const stopsEl = $('#dc-stops');
@@ -2791,6 +2824,8 @@ function renderCourse() {
             <a class="dc-act dc-link s-naver" href="https://map.naver.com/p/search/${enc(naverQ)}" target="_blank" rel="noopener noreferrer">네이버 지도</a>
             <a class="dc-act dc-link s-google" href="${esc(safeWeb(s.url) || ("https://www.google.com/maps/search/?api=1&query=" + enc(s.name + " " + s.lat + "," + s.lng)))}" target="_blank" rel="noopener noreferrer">구글 지도</a>
             <a class="dc-act dc-link s-kakao" href="https://map.kakao.com/link/map/${enc(s.name)},${s.lat},${s.lng}" target="_blank" rel="noopener noreferrer">카카오맵</a>
+            ${s.step !== '1' ? `<a class="dc-act dc-link" href="https://search.naver.com/search.naver?where=blog&query=${enc(area.name + ' ' + s.name + ' 후기')}" target="_blank" rel="noopener noreferrer">사진·블로그 후기</a>
+            <a class="dc-act dc-link" href="https://www.google.com/search?q=${enc(area.name + ' ' + s.name + ' 인스타그램')}" target="_blank" rel="noopener noreferrer">인스타 검색</a>` : ''}
             ${tel ? `<a class="dc-act dc-link dc-tel" href="tel:${esc(tel)}">📞 전화</a>` : ''}
           </div>
         </div>
