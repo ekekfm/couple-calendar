@@ -2214,7 +2214,7 @@ const AREAS = [
 
 /* ----- 자동 추천 코스: 한 지역의 OSM 후보로 세 단계 조합 ----- */
 const COURSE_STAGES = ['관광지·명소', '카페·디저트', '맛집·술집'];
-const COURSE_RAD = 2500, SIGHT_RAD = 5000, COURSE_CRITERIA = 2;
+const COURSE_RAD = 2500, SIGHT_RAD = 5000, COURSE_CRITERIA = 3;
 const COURSE_COLOR = '#285cb8';
 const courseHash = text => {
   let h = 2166136261;
@@ -2296,7 +2296,8 @@ function flushAutoPending() {
 // 일반 동네 공원, 놀이터, 주소명 등은 관광 후보에서 제외한다.
 const SIGHT_PARK_NAME = /서울숲|경의선숲길|수목원|식물원|호수공원|생태공원|역사공원|국립공원|도립공원|국가정원|올림픽공원|한강공원|남산공원|월드컵공원|부산시민공원|대공원|botanical|arboretum|national park/i;
 function sightNameOK(name) {
-  return !!name && !/어린이공원|놀이터|근린공원|소공원|쌈지공원|쉼터|광장공원|주민공원|아파트|주차장|playground|neighbou?rhood park/i.test(name)
+  return !!name && !/어린이공원|놀이터|근린공원|소공원|쌈지공원|쉼터|광장공원|주민공원|아파트|빌라|주차장|SGI|왕국회관|기도원|포교|선교회|playground|neighbou?rhood park/i.test(name)
+    && !/^(생태공원|호수공원|역사공원|공원|정원|문화회관|아트홀|전망대|갤러리|박물관|미술관)$/i.test(name)
     && !/^\s*\d/.test(name) && !/\d+\s*[-–]\s*\d+\s*(?:번지)?\s*$/.test(name);
 }
 function touristType(tags) {
@@ -2310,7 +2311,7 @@ function touristType(tags) {
   if (/^(castle|monument|ruins|archaeological_site)$/.test(historic)) return '역사·문화 명소';
   if (/^(beach|waterfall)$/.test(tags.natural || '')) return '자연 명소';
   if (/^(park|garden|nature_reserve)$/.test(tags.leisure || '') && SIGHT_PARK_NAME.test(name)) return '대표 산책 명소';
-  if (/^(arts_centre|theatre)$/.test(tags.amenity || '')) return '공연·전시 공간';
+  if (/^(arts_centre|theatre)$/.test(tags.amenity || '') && /아트홀|미술관|박물관|갤러리|전시관|공연장|예술회관|예술의전당|문화예술|art hall|theat(re|er)|gallery|concert/i.test(name)) return '공연·전시 공간';
   return '';
 }
 function stageFor(tags) {
@@ -2412,8 +2413,9 @@ function buildAutoRoutes(pool, locks = {}, previous = null, randomize = false) {
     if (samePlace(a,b) || samePlace(a,c) || samePlace(b,c)) continue;
     const stops = [a,b,c];
     const dist = haversine(a.lat,a.lng,b.lat,b.lng) + haversine(b.lat,b.lng,c.lat,c.lng);
+    const qualityPenalty = a.cat === '관광 명소' || a.cat === '명소' ? 600 : a.cat === '공연·전시 공간' ? 300 : 0;
     const changed = previous ? stops.filter((s,i) => !locks[i] && !samePlace(s, previous.stops[i])).length : 0;
-    candidates.push({ stops, dist, changed, score: dist + (randomize ? Math.random()*1800 : 0) });
+    candidates.push({ stops, dist, changed, score: dist + qualityPenalty + (randomize ? Math.random()*1800 : 0) });
   }
   candidates.sort((a,b) => (randomize ? b.changed-a.changed : 0) || a.score-b.score);
   const result = [], used = [new Set(),new Set(),new Set()];
