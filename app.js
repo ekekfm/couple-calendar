@@ -369,7 +369,10 @@ async function connectCloud() {
       data.courseState = map;
       saveData();
       if (!snap.metadata.fromCache) flushAutoPending();
-      if (state.tab === 'date' && dv.mode === 'course') renderCourse();
+      if (state.tab === 'date' && dv.mode === 'course') {
+        if (cs.area && cs.status === 'ready' && !currentRoutes().length && getAuto(cs.area).criteriaVersion !== COURSE_CRITERIA) selectAutoRegion(currentRegion());
+        else renderCourse();
+      }
     }, onErr);
   } catch (e) {
     cloud.connecting = false;
@@ -2210,8 +2213,8 @@ const AREAS = [
 ];
 
 /* ----- 자동 추천 코스: 한 지역의 OSM 후보로 세 단계 조합 ----- */
-const COURSE_STAGES = ['산책·볼거리', '카페·디저트', '맛집·술집'];
-const COURSE_RAD = 2500;
+const COURSE_STAGES = ['관광지·명소', '카페·디저트', '맛집·술집'];
+const COURSE_RAD = 2500, SIGHT_RAD = 5000, COURSE_CRITERIA = 2;
 const COURSE_COLOR = '#285cb8';
 const courseHash = text => {
   let h = 2166136261;
@@ -2256,7 +2259,9 @@ function allCourseRegions() {
 }
 const currentRegion = () => courseRegions.get(cs.area);
 function currentRoutes() {
-  const routes = getAuto(cs.area).routes;
+  const doc = getAuto(cs.area), routes = doc.routes;
+  // 이전 동네 공원 기준으로 만들어진 캐시는 새 관광지 기준으로 다시 생성.
+  if (doc.criteriaVersion !== COURSE_CRITERIA) return [];
   return Array.isArray(routes) ? routes.filter(r => r && Array.isArray(r.stops) && r.stops.length === 3 &&
     r.stops.every(s => s && typeof s.id === 'string' && Number.isFinite(s.lat) && Number.isFinite(s.lng))) : [];
 }
@@ -2272,7 +2277,7 @@ const stopInArea = (area, id) => area && (area.stops.find(s => s.id === id) || a
 function persistAuto(region, routes, locks) {
   const id = autoId(region.id);
   const doc = { id, regionSlug: region.id, region: { name: region.name, lat: region.lat, lon: region.lon },
-    routes, locks, updatedAt: Date.now() };
+    routes, locks, criteriaVersion: COURSE_CRITERIA, updatedAt: Date.now() };
   if (cloud.on && !cloud.ready) {
     cs.pending[id] = doc; LS.set('cc.coursePending', cs.pending);
   } else {
@@ -2288,13 +2293,30 @@ function flushAutoPending() {
   }
   LS.set('cc.coursePending', cs.pending);
 }
+// 일반 동네 공원, 놀이터, 주소명 등은 관광 후보에서 제외한다.
+const SIGHT_PARK_NAME = /서울숲|경의선숲길|수목원|식물원|호수공원|생태공원|역사공원|국립공원|도립공원|국가정원|올림픽공원|한강공원|남산공원|월드컵공원|부산시민공원|대공원|botanical|arboretum|national park/i;
+function sightNameOK(name) {
+  return !!name && !/어린이공원|놀이터|근린공원|소공원|쌈지공원|쉼터|광장공원|주민공원|아파트|주차장|playground|neighbou?rhood park/i.test(name)
+    && !/^\s*\d/.test(name) && !/\d+\s*[-–]\s*\d+\s*(?:번지)?\s*$/.test(name);
+}
+function touristType(tags) {
+  const name = String(tags['name:ko'] || tags.name || '').trim();
+  if (!sightNameOK(name) || /^(playground|pitch|fitness_station|sports_centre|dog_park)$/.test(tags.leisure || '') ||
+      /^(private|no)$/.test(tags.access || '')) return '';
+  // 명소 성격을 명확히 하는 OSM 태그를 우선. 주소가 이름인 항목은 제외.
+  const tourism = tags.tourism || '', historic = tags.historic || '';
+  if ((tags.leisure === 'park' || /공원\s*$/.test(name)) && !SIGHT_PARK_NAME.test(name)) return '';
+  if (/^(museum|gallery|viewpoint|zoo|aquarium|theme_park|attraction)$/.test(tourism)) return KIND[tourism] || '관광 명소';
+  if (/^(castle|monument|ruins|archaeological_site)$/.test(historic)) return '역사·문화 명소';
+  if (/^(beach|waterfall)$/.test(tags.natural || '')) return '자연 명소';
+  if (/^(park|garden|nature_reserve)$/.test(tags.leisure || '') && SIGHT_PARK_NAME.test(name)) return '대표 산책 명소';
+  if (/^(arts_centre|theatre)$/.test(tags.amenity || '')) return '공연·전시 공간';
+  return '';
+}
 function stageFor(tags) {
   if (/^(cafe|ice_cream)$/.test(tags.amenity || '') || /^(bakery|pastry|confectionery|chocolate)$/.test(tags.shop || '')) return 1;
   if (/^(restaurant|bar|pub|biergarten)$/.test(tags.amenity || '')) return 2;
-  if (/^(attraction|museum|gallery|viewpoint|artwork|zoo|aquarium|theme_park)$/.test(tags.tourism || '') ||
-      /^(park|garden|nature_reserve)$/.test(tags.leisure || '') ||
-      /^(monument|memorial|castle|ruins|archaeological_site)$/.test(tags.historic || '')) return 0;
-  return -1;
+  return touristType(tags) ? 0 : -1;
 }
 const normalName = s => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 function samePlace(a, b) {
@@ -2314,17 +2336,16 @@ function makeCourseStop(p, stage, id, source) {
     name, lat, lng, addr: String(p.addr || '지도에서 위치 확인').slice(0, 140),
     hours: String(p.hours || '방문 전 확인').slice(0, 100), phone: String(p.phone || '').slice(0, 40),
     rating: '', desc: source === '미쉐린' ? '미쉐린 가이드 수록 후보 · 영업 여부는 방문 전 확인' : '지도에 등록된 ' + kind + ' · 운영 여부는 방문 전 확인',
-    source, url: 'https://www.google.com/maps/search/?api=1&query=' + enc(name + ' ' + lat + ',' + lng) };
+    source, sightEligible: stage === 0 && p.sightEligible === true, url: 'https://www.google.com/maps/search/?api=1&query=' + enc(name + ' ' + lat + ',' + lng) };
 }
 function osmCourseStop(e, region) {
   const t = e.tags || {}, stage = stageFor(t);
   const lat = Number(e.lat ?? e.center?.lat), lon = Number(e.lon ?? e.center?.lon);
-  if (stage < 0 || !Number.isFinite(lat) || !Number.isFinite(lon) || haversine(region.lat, region.lon, lat, lon) > COURSE_RAD) return null;
-  const kind = KIND[t.amenity] || KIND[t.shop] || KIND[t.tourism] || KIND[t.leisure] ||
-    COURSE_STAGES[stage];
+  if (stage < 0 || !Number.isFinite(lat) || !Number.isFinite(lon) || haversine(region.lat, region.lon, lat, lon) > (stage === 0 ? SIGHT_RAD : COURSE_RAD)) return null;
+  const kind = stage === 0 ? touristType(t) : (KIND[t.amenity] || KIND[t.shop] || COURSE_STAGES[stage]);
   const addr = [t['addr:city'], t['addr:district'], t['addr:street'], t['addr:housenumber']].filter(Boolean).join(' ');
   const s = makeCourseStop({ name: t['name:ko'] || t.name, lat, lon, kind, addr,
-    hours: t.opening_hours, phone: t.phone || t['contact:phone'] }, stage, 'osm-' + e.type + '-' + e.id, 'OpenStreetMap');
+    hours: t.opening_hours, phone: t.phone || t['contact:phone'], sightEligible: stage === 0 }, stage, 'osm-' + e.type + '-' + e.id, 'OpenStreetMap');
   return s ? { stage, stop: s } : null;
 }
 function uniquePool(list) {
@@ -2336,10 +2357,13 @@ async function loadCoursePool(region) {
   if (cs.pools.has(region.id)) return cs.pools.get(region.id);
   // Nominatim은 직접 지역 검색에만 사용. 반경 POI는 한 번의 Overpass 검색으로 모음.
   const around = '(around:' + COURSE_RAD + ',' + region.lat + ',' + region.lon + ')';
+  const sightAround = '(around:' + SIGHT_RAD + ',' + region.lat + ',' + region.lon + ')';
   const query = '[out:json][timeout:22];(' +
-    'nwr' + around + '["name"]["tourism"~"^(attraction|museum|gallery|viewpoint|artwork|zoo|aquarium|theme_park)$"];' +
-    'nwr' + around + '["name"]["leisure"~"^(park|garden|nature_reserve)$"];' +
-    'nwr' + around + '["name"]["historic"~"^(monument|memorial|castle|ruins|archaeological_site)$"];' +
+    'nwr' + sightAround + '["name"]["tourism"~"^(attraction|museum|gallery|viewpoint|zoo|aquarium|theme_park)$"];' +
+    'nwr' + sightAround + '["name"~"서울숲|경의선숲길|수목원|식물원|호수공원|생태공원|역사공원|국립공원|도립공원|국가정원|올림픽공원|한강공원|남산공원|월드컵공원|부산시민공원|대공원|botanical|arboretum|national park",i]["leisure"~"^(park|garden|nature_reserve)$"];' +
+    'nwr' + sightAround + '["name"]["historic"~"^(monument|castle|ruins|archaeological_site)$"];' +
+    'nwr' + sightAround + '["name"]["natural"~"^(beach|waterfall)$"];' +
+    'nwr' + sightAround + '["name"]["amenity"~"^(arts_centre|theatre)$"];' +
     'nwr' + around + '["name"]["amenity"~"^(cafe|ice_cream|restaurant|bar|pub|biergarten)$"];' +
     'nwr' + around + '["name"]["shop"~"^(bakery|pastry|confectionery|chocolate)$"];);out center;';
   const pool = [[], [], []];
@@ -2362,14 +2386,16 @@ async function loadCoursePool(region) {
   }
   // 가까운 기존 5개 코스의 장소는 큐레이션 후보이자 기존 방문 ID의 연결점.
   AREAS.forEach(a => a.stops.forEach((s, i) => {
-    if (haversine(region.lat, region.lon, s.lat, s.lng) <= COURSE_RAD) {
-      const cur = makeCourseStop({ ...s, lon: s.lng, kind: s.cat, hours: '' }, i, s.id, '기존 큐레이션');
+    // 5개 수동 코스 중 문래근린공원은 제외, 대표 명소 4곳만 1차 후보로 유지.
+    const isSight = i === 0 && ['seongsu-1','yeonnam-1','euljiro-1','seochon-1'].includes(s.id);
+    if ((i !== 0 || isSight) && haversine(region.lat, region.lon, s.lat, s.lng) <= (i === 0 ? SIGHT_RAD : COURSE_RAD)) {
+      const cur = makeCourseStop({ ...s, lon: s.lng, kind: isSight ? '대표 관광·산책 명소' : s.cat, hours: '', sightEligible: isSight }, i, s.id, '기존 큐레이션');
       if (cur) pool[i].push(cur);
     }
   }));
   const savedRoutes = getAuto(region.id).routes;
   const previous = Array.isArray(savedRoutes) ? savedRoutes : [];
-  previous.forEach(r => (r && Array.isArray(r.stops) ? r.stops : []).forEach((s, i) => { if (s && i < 3) pool[i].push(s); }));
+  previous.forEach(r => (r && Array.isArray(r.stops) ? r.stops : []).forEach((s, i) => { if (s && i < 3 && (i !== 0 || s.sightEligible === true)) pool[i].push(s); }));
   const result = { pool: pool.map((list, i) => uniquePool(list).sort((a,b) =>
     (i === 2 ? Number(b.source === '미쉐린') - Number(a.source === '미쉐린') : 0) ||
     haversine(region.lat, region.lon, a.lat, a.lng) - haversine(region.lat, region.lon, b.lat, b.lng)).slice(0, 24)),
@@ -2379,7 +2405,7 @@ async function loadCoursePool(region) {
 }
 const routeKey = r => r.stops.map(s => s.id).join('|');
 function buildAutoRoutes(pool, locks = {}, previous = null, randomize = false) {
-  const stages = pool.map((list, i) => locks[i] ? [locks[i]] : uniquePool(list));
+  const stages = pool.map((list, i) => locks[i] ? [locks[i]] : uniquePool(i === 0 ? list.filter(s => s.sightEligible === true) : list));
   if (stages.some(l => !l.length)) return [];
   const candidates = [];
   for (const a of stages[0]) for (const b of stages[1]) for (const c of stages[2]) {
@@ -2478,6 +2504,7 @@ function toggleCourseLock(index) {
   const r = currentRegion(), route = currentRoutes()[cs.route];
   if (!r || !route || ![0,1,2].includes(index) || cs.status === 'loading') return;
   const locks = { ...(getAuto(r.id).locks || {}) };
+  const legacySightUnlocked = index === 0 && locks[0] && locks[0].sightEligible !== true;
   if (locks[index]) delete locks[index]; else locks[index] = route.stops[index];
   // 잠금 직후에도 다른 탭에서 잠긴 장소가 바뀌지 않도록 전체 후보를 다시 조합한다.
   const pool = [[],[],[]];
@@ -2485,10 +2512,10 @@ function toggleCourseLock(index) {
   currentRoutes().forEach(a => a.stops.forEach((s,i) => pool[i].push(s)));
   route.stops.forEach((s,i) => pool[i].push(s));
   const others = buildAutoRoutes(pool, locks).filter(x => routeKey(x) !== routeKey(route));
-  const routes = [{stops: route.stops, distance: route.distance || 0}, ...others].slice(0,5);
+  const routes = legacySightUnlocked ? buildAutoRoutes(pool, locks) : [{stops: route.stops, distance: route.distance || 0}, ...others].slice(0,5);
   cs.route = 0;
   persistAuto(r, routes, locks);
-  renderCourse();
+  if (legacySightUnlocked && !routes.length) { cs.status = 'ready'; rerollCourse(); } else renderCourse();
 }
 
 function applyDateMode() {
@@ -2718,15 +2745,15 @@ function renderCourse() {
   const faved = isAreaFav(area.id);
   const hero = $('#dc-hero');
   if (hero) hero.innerHTML = `<div class="dc-hero-top"><div>
-      <h3>${esc(area.name)}</h3><p class="dc-hero-vibe">산책 → 카페 → 맛집, 한 지역에서 고르는 데이트</p></div>
+      <h3>${esc(area.name)}</h3><p class="dc-hero-vibe">관광 명소 → 카페 → 맛집, 둘이 가볼 만한 데이트</p></div>
       <button type="button" class="dc-hero-fav" data-action="dc-fav" data-area="${esc(area.id)}" aria-label="이 지역 찜하기" aria-pressed="${faved}">${faved ? '♥' : '♡'}</button></div>
-      <div class="dc-hero-facts"><span>📍 중심 반경 약 2.5km</span><span>🔒 ${Object.keys(locks).length}곳 잠금</span></div>`;
+      <div class="dc-hero-facts"><span>📍 관광지 최대 5km · 카페·맛집 2.5km</span><span>🔒 ${Object.keys(locks).length}곳 잠금</span></div>`;
   const status = $('#dc-course-status');
   const shuffle = $('[data-action="dc-shuffle"]');
   if (shuffle) shuffle.disabled = cs.status === 'loading' || Object.keys(locks).length === 3;
   status.textContent = (cs.status === 'loading' ? '주변 장소를 찾고 있어요…' : routes.length ?
     routes.length + '개 경로 · 잠금은 이 지역의 모든 조합에 유지돼요.' :
-    '세 단계에 필요한 장소가 부족해요. 인근 지역을 검색하거나 다시 시도해 보세요.') + (cs.note ? ' ' + cs.note : '');
+    '관광 명소·카페·맛집을 모두 찾기 어려워요. 인근 지역을 검색하거나 다시 시도해 보세요.') + (cs.note ? ' ' + cs.note : '') + (locks[0] && locks[0].sightEligible !== true ? ' 기존에 잠근 장소는 유지해요. 관광지로 바꾸려면 잠금을 풀고 랜덤 뽑기를 눌러 주세요.' : '');
   $('#dc-routes').innerHTML = routes.map((r,i) => `<button type="button" class="dc-route${i === cs.route ? ' on' : ''}" role="tab" aria-selected="${i === cs.route}" data-action="dc-route" data-route="${i}">
     <b>코스 ${i+1}</b><small>${fmtDist(r.distance || 0)} · 직선 합</small><span>${r.stops.map(s=>esc(s.name)).join(' → ')}</span></button>`).join('');
   const stopsEl = $('#dc-stops');
