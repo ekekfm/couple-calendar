@@ -2214,7 +2214,7 @@ const AREAS = [
 
 /* ----- 자동 추천 코스: 한 지역의 OSM 후보로 세 단계 조합 ----- */
 const COURSE_STAGES = ['관광지·명소', '카페·디저트', '맛집·술집'];
-const COURSE_RAD = 2500, SIGHT_RAD = 5000, COURSE_CRITERIA = 3;
+const COURSE_RAD = 2500, SIGHT_RAD = 5000, COURSE_CRITERIA = 4;
 const COURSE_COLOR = '#285cb8';
 const courseHash = text => {
   let h = 2166136261;
@@ -2396,7 +2396,7 @@ async function loadCoursePool(region) {
   }));
   const savedRoutes = getAuto(region.id).routes;
   const previous = Array.isArray(savedRoutes) ? savedRoutes : [];
-  previous.forEach(r => (r && Array.isArray(r.stops) ? r.stops : []).forEach((s, i) => { if (s && i < 3 && (i !== 0 || s.sightEligible === true)) pool[i].push(s); }));
+  previous.forEach(r => (r && Array.isArray(r.stops) ? r.stops : []).forEach((s, i) => { if (s && i < 3 && (i !== 0 || cachedSightOK(s))) pool[i].push(s); }));
   const result = { pool: pool.map((list, i) => uniquePool(list).sort((a,b) =>
     (i === 2 ? Number(b.source === '미쉐린') - Number(a.source === '미쉐린') : 0) ||
     haversine(region.lat, region.lon, a.lat, a.lng) - haversine(region.lat, region.lon, b.lat, b.lng)).slice(0, 24)),
@@ -2405,8 +2405,10 @@ async function loadCoursePool(region) {
   return result;
 }
 const routeKey = r => r.stops.map(s => s.id).join('|');
+const cachedSightOK = s => !!s && s.sightEligible === true && sightNameOK(s.name) &&
+  (s.cat !== '공연·전시 공간' || /아트홀|미술관|박물관|갤러리|전시관|공연장|예술회관|예술의전당|문화예술|art hall|theat(re|er)|gallery|concert/i.test(s.name));
 function buildAutoRoutes(pool, locks = {}, previous = null, randomize = false) {
-  const stages = pool.map((list, i) => locks[i] ? [locks[i]] : uniquePool(i === 0 ? list.filter(s => s.sightEligible === true) : list));
+  const stages = pool.map((list, i) => locks[i] ? [locks[i]] : uniquePool(i === 0 ? list.filter(cachedSightOK) : list));
   if (stages.some(l => !l.length)) return [];
   const candidates = [];
   for (const a of stages[0]) for (const b of stages[1]) for (const c of stages[2]) {
