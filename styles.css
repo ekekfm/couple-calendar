@@ -596,3 +596,29 @@ pre.code { background: var(--soft); border-radius: 12px; padding: 12px; font-siz
     background:#151d2d;border-radius:16px;padding-top:12px;padding-bottom:12px;
   }
 }
+
+/* 추천 코스: 흰 바탕 + 설정에서 선택한 두 사람의 색상 연동 */
+#date-course-pane {
+  --dc-fg:#1f2030; --dc-muted:#50596e; --dc-bg:#f7f7fb; --dc-card:#ffffff;
+  --dc-border:#d5d7e2;
+  --dc-accent:color-mix(in srgb, var(--cb) 40%, #1f2030);
+  --dc-pink:color-mix(in srgb, var(--ca) 35%, #1f2030);
+  --dc-tint:color-mix(in srgb, var(--cb) 13%, #ffffff);
+  --dc-rose:color-mix(in srgb, var(--ca) 13%, #ffffff);
+  --dc-selected:linear-gradient(125deg,var(--dc-rose),var(--dc-tint));
+  background:#ffffff; color-scheme:light; padding-block:0;
+}
+#date-course-pane .dc-route-picker {
+  background:#fff; border:1px solid var(--dc-border); border-radius:var(--r); padding:12px;
+}
+#date-course-pane .dc-route {background:#fff;color:var(--dc-fg);border:1.5px solid var(--dc-border);box-shadow:none;}
+#date-course-pane .dc-route.on {background:var(--dc-selected);border-color:var(--dc-accent);color:var(--dc-fg);box-shadow:inset 0 0 0 1px var(--dc-accent);}
+#date-course-pane .dc-route b {color:var(--dc-fg);}
+#date-course-pane .dc-route small,#date-course-pane .dc-route-picker .dc-sub {color:var(--dc-muted);}
+#date-course-pane .dc-hero {background:var(--dc-selected);}
+#date-course-pane .dc-area.on {background:var(--dc-selected);color:var(--dc-fg);}
+#date-course-pane .dc-shuffle,#date-course-pane .dc-add,#date-course-pane .dc-stop.is-sel .dc-step-num {background:var(--dc-selected);color:var(--dc-fg);border:1px solid var(--dc-accent);}
+#date-course-pane .dc-shuffle:disabled {background:var(--dc-bg);color:var(--dc-muted);border-color:var(--dc-border);}
+#date-course-pane .dc-pin b {background:var(--dc-accent);color:#fff;}
+#date-course-pane .dc-stop-cat,#date-course-pane .dc-tel {color:var(--dc-accent);}
+#dc-stats strong {color:#1f2030;}
