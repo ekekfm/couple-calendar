@@ -60,6 +60,7 @@ const data = {
   trips: savedData.trips || {},
   items: savedData.items || {},
   profile: mergeProfile(defaultProfile(), savedData.profile),
+  courseState: savedData.courseState || {},
 };
 const saveSettings = () => LS.set('cc.settings', settings);
 const saveData = () => LS.set('cc.data', data);
@@ -315,6 +316,7 @@ async function connectCloud() {
     if (settings.migratedRoom !== room) {
       const docs = [];
       COLS.forEach(col => Object.values(data[col]).forEach(d => { if (d && d.id) docs.push([col, d]); }));
+      Object.values(data.courseState).forEach(d => { if (d && d.id) docs.push(['courseState', d]); });
       if (docs.length) LS.set('cc.premigrate', data);
       const jobs = [];
       for (let i = 0; i < docs.length; i += 400) {
@@ -359,6 +361,14 @@ async function connectCloud() {
       if (!snap.exists()) return;
       data.profile = mergeProfile(defaultProfile(), snap.data());
       saveData(); applyTheme(); scheduleRender();
+    }, onErr);
+    // 추천 코스: 동네 찜·메모(area_*)와 '가봤어요'(stop_*)를 문서 하나씩 나눠 실시간 동기화
+    fs.onSnapshot(fs.collection(db, 'couples', room, 'courseState'), snap => {
+      const map = {};
+      snap.forEach(d => { map[d.id] = Object.assign({}, d.data(), { id: d.id }); });
+      data.courseState = map;
+      saveData();
+      if (state.tab === 'date' && dv.mode === 'course') renderCourse();
     }, onErr);
   } catch (e) {
     cloud.connecting = false;
@@ -1429,7 +1439,7 @@ const WX = [
   [77, '🌨️', '눈'], [82, '🌧️', '소나기'], [86, '🌨️', '눈'], [99, '⛈️', '뇌우'],
 ];
 const dv = {
-  built: false, region: null, cat: 'cafe', radius: null, kw: '', cuis: '', award: '', sort: 'dist',
+  built: false, mode: 'place', region: null, cat: 'cafe', radius: null, kw: '', cuis: '', award: '', sort: 'dist',
   status: 'idle', places: [], note: '', pick: -1, wx: null, seq: 0, wxSeq: 0, map: null, layer: null, markers: [],
 };
 const placeCache = {};
@@ -1505,23 +1515,30 @@ function enterDate() {
     const r = settings.region;
     dv.region = r && typeof r.lat === 'number' && typeof r.lon === 'number' && r.name ? r : PRESETS[0];
     $('#view-date').innerHTML = `
-      <div class="sec-head"><h2>데이트 장소</h2></div>
-      <button type="button" class="find-btn" data-action="place-search">
-        <span class="fb-ic">🔍</span>
-        <span class="fb-t"><b>장소 찾기</b><small id="date-cond"></small></span>
-        <span class="fb-go">상세검색</span>
-      </button>
-      <div class="chips" id="date-cats"></div>
-      <div class="weather" id="date-weather"></div>
-      <div class="pmap" id="date-map"></div>
-      <div class="links" id="date-links"></div>
-      <div id="date-list"></div>
-      <div class="credit">장소·지도 © OpenStreetMap 기여자<br>미쉐린 선정 목록: michelin-my-maps (MIT), 2026-11-09 기준 · 날씨 Open-Meteo</div>`;
+      <div class="sec-head dc-head"><h2>데이트</h2><span class="dc-stats" id="dc-stats" hidden>가본 곳 <strong>0</strong>/${TOTAL_STOPS}</span></div>
+      <div class="dc-switch" role="tablist" aria-label="데이트 화면 전환">
+        <button type="button" role="tab" data-action="date-mode" data-v="place">장소 찾기</button>
+        <button type="button" role="tab" data-action="date-mode" data-v="course">추천 코스</button>
+      </div>
+      <div id="date-place-pane" class="dc-pane">
+        <button type="button" class="find-btn" data-action="place-search">
+          <span class="fb-ic">🔍</span>
+          <span class="fb-t"><b>장소 찾기</b><small id="date-cond"></small></span>
+          <span class="fb-go">상세검색</span>
+        </button>
+        <div class="chips" id="date-cats"></div>
+        <div class="weather" id="date-weather"></div>
+        <div class="pmap" id="date-map"></div>
+        <div class="links" id="date-links"></div>
+        <div id="date-list"></div>
+        <div class="credit">장소·지도 © OpenStreetMap 기여자<br>미쉐린 선정 목록: michelin-my-maps (MIT), 2026-11-09 기준 · 날씨 Open-Meteo</div>
+      </div>
+      <div id="date-course-pane" class="dc-pane" hidden></div>`;
+    buildCoursePane();
   }
-  renderDateChips();
-  if (dv.status === 'idle' || dv.status === 'error') loadPlaces();
-  else requestAnimationFrame(() => renderMap());
-  if (!dv.wx) loadWeather();
+  applyDateMode();
+  if (dv.mode === 'course') { renderCourse(); return; }
+  reenterPlacePane();
 }
 function renderDateChips() {
   if (!dv.built) return;
@@ -1755,14 +1772,14 @@ function loadLeaflet() {
 }
 async function renderMap() {
   const box = $('#date-map');
-  if (!box || dv.status !== 'ok') return;
+  if (!box || dv.status !== 'ok' || dv.mode !== 'place') return;
   let L;
   try { L = await loadLeaflet(); } catch (e) {
     box.classList.add('off');
     box.innerHTML = '<div class="map-off">지도를 불러오지 못했어요 · 인터넷 연결을 확인해 주세요</div>';
     return;
   }
-  if (state.tab !== 'date' || !box.isConnected) return;
+  if (state.tab !== 'date' || dv.mode !== 'place' || !box.isConnected) return;
   const r = dv.region;
   if (!dv.map) {
     box.classList.remove('off');
@@ -1898,6 +1915,614 @@ async function submitPlaceSearch(f, fd) {
   setRegion(region);
   const top = $('#date-map');
   if (top) whenIdle(() => top.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+}
+
+/* =====================================================================
+   9.5. 데이트 추천 코스 (서울 5개 동네 × 3곳, Firebase 공유 저장)
+   ===================================================================== */
+const AREAS = [
+  {
+    id: "mullae",
+    name: "문래·영등포",
+    short: "문래·영등포",
+    color: "#C84B31",
+    vibe: "철공소 골목 사이 감성 베이커리와 분위기 좋은 저녁 와인",
+    station: "문래역 7번 출구",
+    budget: "2인 약 9~13만 원",
+    duration: "반나절 (4~5시간)",
+    stops: [
+      {
+        id: "mullae-1",
+        step: "1",
+        time: "오후 2시",
+        cat: "산책·구경",
+        name: "문래근린공원",
+        addr: "서울특별시 영등포구 문래동3가 60-2",
+        lat: 37.515382,
+        lng: 126.893672,
+        rating: "4.0 (81)",
+        hours: "24시간 개방",
+        phone: "",
+        desc: "문래창작촌 바로 옆이라 커피 사 들고 가볍게 걸으며 데이트 시작하기 좋아요.",
+        url: "https://maps.google.com/?cid=13227042817755706611&g_mp=Cidnb29nbGUubWFwcy5wbGFjZXMudjEuUGxhY2VzLlNlYXJjaFRleHQQAhgEIAA"
+      },
+      {
+        id: "mullae-2",
+        step: "2",
+        time: "오후 3시",
+        cat: "베이커리·카페",
+        name: "러스트 베이커리",
+        addr: "서울특별시 영등포구 경인로79길 15",
+        lat: 37.513182,
+        lng: 126.893710,
+        rating: "4.1 (774)",
+        hours: "매일 11:00 – 22:00",
+        phone: "+82 70-8805-0815",
+        desc: "문래동 대표 베이커리 카페. 층고가 높아 답답하지 않고 빵 종류가 다양해요.",
+        url: "https://maps.google.com/?cid=4856276373085928731&g_mp=Cidnb29nbGUubWFwcy5wbGFjZXMudjEuUGxhY2VzLlNlYXJjaFRleHQQAhgEIAA"
+      },
+      {
+        id: "mullae-3",
+        step: "3",
+        time: "오후 6시",
+        cat: "저녁·와인바",
+        name: "베르데 문래",
+        addr: "서울특별시 영등포구 도림로139가길 5 1층",
+        lat: 37.513865,
+        lng: 126.893674,
+        rating: "4.8 (682)",
+        hours: "평일 10:00–15:30, 17:00–22:50 · 주말 10:00–22:50",
+        phone: "+82 2-6409-0090",
+        desc: "브런치부터 저녁 와인까지 분위기 좋게 마무리하기 딱 좋은 문래 인기 다이닝이에요.",
+        url: "https://maps.google.com/?cid=17655044895302841200&g_mp=Cidnb29nbGUubWFwcy5wbGFjZXMudjEuUGxhY2VzLlNlYXJjaFRleHQQAhgEIAA"
+      }
+    ]
+  },
+  {
+    id: "seongsu",
+    name: "성수·서울숲",
+    short: "성수·서울숲",
+    color: "#2D4F43",
+    vibe: "서울숲 산책 후 수플레 디저트와 감각적인 저녁 식사",
+    station: "서울숲역 5번 출구",
+    budget: "2인 약 10~14만 원",
+    duration: "반나절 (5~6시간)",
+    stops: [
+      {
+        id: "seongsu-1",
+        step: "1",
+        time: "오후 2시",
+        cat: "공원 산책",
+        name: "서울숲공원",
+        addr: "서울특별시 성동구 뚝섬로 273",
+        lat: 37.544388,
+        lng: 127.037442,
+        rating: "4.6 (11,134)",
+        hours: "24시간 개방",
+        phone: "+82 2-460-2905",
+        desc: "맑은 날 느긋하게 걷기 좋은 서울 대표 공원. 골목길 상점 구경 동선이 자연스럽게 이어져요.",
+        url: "https://maps.google.com/?cid=15968524466520016538&g_mp=Cidnb29nbGUubWFwcy5wbGFjZXMudjEuUGxhY2VzLlNlYXJjaFRleHQQAhgEIAA"
+      },
+      {
+        id: "seongsu-2",
+        step: "2",
+        time: "오후 3시 반",
+        cat: "디저트 카페",
+        name: "5TO7 성수본점",
+        addr: "서울특별시 성동구 서울숲2길 44-13",
+        lat: 37.546084,
+        lng: 127.043323,
+        rating: "4.8 (1,101)",
+        hours: "매일 12:00 – 21:00",
+        phone: "+82 70-4127-7616",
+        desc: "부드러운 수플레 팬케이크로 유명한 서울숲 카페. 사진도 예쁘게 나와서 만족도가 높아요.",
+        url: "https://maps.google.com/?cid=14170008591868291551&g_mp=Cidnb29nbGUubWFwcy5wbGFjZXMudjEuUGxhY2VzLlNlYXJjaFRleHQQAhgEIAA"
+      },
+      {
+        id: "seongsu-3",
+        step: "3",
+        time: "오후 6시 반",
+        cat: "저녁·다이닝",
+        name: "희릿",
+        addr: "서울특별시 성동구 왕십리로2길 34 1층",
+        lat: 37.542603,
+        lng: 127.048590,
+        rating: "4.8 (198)",
+        hours: "평일 11:30–23:00 · 주말 12:00–23:00",
+        phone: "+82 2-466-9793",
+        desc: "서울숲에서 성수역 방향으로 내려오며 들르기 좋은 차분한 분위기의 양식·와인 다이닝이에요.",
+        url: "https://maps.google.com/?cid=10751018725253516707&g_mp=Cidnb29nbGUubWFwcy5wbGFjZXMudjEuUGxhY2VzLlNlYXJjaFRleHQQAhgEIAA"
+      }
+    ]
+  },
+  {
+    id: "yeonnam",
+    name: "연남동",
+    short: "연남동",
+    color: "#3A5A8C",
+    vibe: "경의선숲길 걸으며 푸딩·구움과자, 아늑한 2층 양식당까지",
+    station: "홍대입구역 3번 출구",
+    budget: "2인 약 8~12만 원",
+    duration: "반나절 (4~5시간)",
+    stops: [
+      {
+        id: "yeonnam-1",
+        step: "1",
+        time: "오후 2시",
+        cat: "숲길 산책",
+        name: "경의선숲길",
+        addr: "서울특별시 마포구 연남동 375",
+        lat: 37.561952,
+        lng: 126.922832,
+        rating: "4.6 (464)",
+        hours: "24시간 개방",
+        phone: "",
+        desc: "홍대입구 3번 출구에서 바로 이어지는 산책길. 소품샵과 골목으로 빠지기 딱 좋아요.",
+        url: "https://maps.google.com/?cid=12570917643682008880&g_mp=Cidnb29nbGUubWFwcy5wbGFjZXMudjEuUGxhY2VzLlNlYXJjaFRleHQQAhgEIAA"
+      },
+      {
+        id: "yeonnam-2",
+        step: "2",
+        time: "오후 3시",
+        cat: "디저트 카페",
+        name: "코코로카라 kokorokara",
+        addr: "서울특별시 마포구 연남동 1길 41",
+        lat: 37.559814,
+        lng: 126.920928,
+        rating: "4.8 (1,055)",
+        hours: "매일 11:30 – 21:00",
+        phone: "",
+        desc: "다양한 맛의 수제 푸딩과 구움과자로 유명한 곳. 포장해서 숲길 벤치에 앉아 먹어도 좋아요.",
+        url: "https://maps.google.com/?cid=12091946604788716430&g_mp=Cidnb29nbGUubWFwcy5wbGFjZXMudjEuUGxhY2VzLlNlYXJjaFRleHQQAhgEIAA"
+      },
+      {
+        id: "yeonnam-3",
+        step: "3",
+        time: "오후 6시",
+        cat: "저녁·양식",
+        name: "양식구옥",
+        addr: "서울특별시 마포구 연남동 390 25번지 2층",
+        lat: 37.561729,
+        lng: 126.925566,
+        rating: "4.9 (192)",
+        hours: "매일 11:30 – 22:00",
+        phone: "+82 70-7537-3171",
+        desc: "옛 주택 감성을 살린 2층 양식당. 연남동 골목 분위기와 잘 어울려 기념일 저녁으로도 좋아요.",
+        url: "https://maps.google.com/?cid=15174372855967600169&g_mp=Cidnb29nbGUubWFwcy5wbGFjZXMudjEuUGxhY2VzLlNlYXJjaFRleHQQAhgEIAA"
+      }
+    ]
+  },
+  {
+    id: "euljiro",
+    name: "을지로",
+    short: "을지로",
+    color: "#6E3552",
+    vibe: "낮에는 미술관 전시, 밤에는 조명 은은한 을지로 3층 와인바",
+    station: "시청역 · 을지로3가역",
+    budget: "2인 약 9~13만 원",
+    duration: "반나절 (5시간)",
+    stops: [
+      {
+        id: "euljiro-1",
+        step: "1",
+        time: "오후 2시",
+        cat: "전시·산책",
+        name: "서울시립미술관",
+        addr: "서울특별시 중구 덕수궁길 61",
+        lat: 37.564063,
+        lng: 126.973813,
+        rating: "4.6 (2,284)",
+        hours: "화–목 10:00–20:00 · 금 10:00–21:00 · 주말 10:00–19:00 (월 휴무)",
+        phone: "+82 2-2124-8800",
+        desc: "덕수궁 돌담길 따라 걸어 들어가는 무료 전시 공간. 비 오거나 추운 날 실내 데이트로 최고예요.",
+        url: "https://maps.google.com/?cid=7260393692713909679&g_mp=Cidnb29nbGUubWFwcy5wbGFjZXMudjEuUGxhY2VzLlNlYXJjaFRleHQQAhgEIAA"
+      },
+      {
+        id: "euljiro-2",
+        step: "2",
+        time: "오후 4시",
+        cat: "카페",
+        name: "콘웨이커피 을지로점",
+        addr: "서울특별시 중구 마른내로 8-1 1-2F",
+        lat: 37.564536,
+        lng: 126.988810,
+        rating: "4.9 (76)",
+        hours: "평일 08:00–22:00 · 주말 10:00–22:00",
+        phone: "+82 70-8211-3439",
+        desc: "1~2층 좌석이 넉넉하고 커피 맛 평이 좋은 을지로 카페. 저녁 먹기 전 쉬어 가기 알맞아요.",
+        url: "https://maps.google.com/?cid=12334333049180649863&g_mp=Cidnb29nbGUubWFwcy5wbGFjZXMudjEuUGxhY2VzLlNlYXJjaFRleHQQAhgEIAA"
+      },
+      {
+        id: "euljiro-3",
+        step: "3",
+        time: "오후 6시 반",
+        cat: "와인바",
+        name: "친앤노즈 chin&nose",
+        addr: "서울특별시 중구 을지로 122 3F",
+        lat: 37.566093,
+        lng: 126.991466,
+        rating: "5.0 (140)",
+        hours: "월–목 17:00–24:00 · 금–토 17:00–01:00 (일 휴무)",
+        phone: "+82 10-3824-2507",
+        desc: "을지로3가 3층에 숨어 있는 감성 와인바. 일요일은 휴무니 방문 전 요일만 꼭 챙기세요.",
+        url: "https://maps.google.com/?cid=13458694735531173833&g_mp=Cidnb29nbGUubWFwcy5wbGFjZXMudjEuUGxhY2VzLlNlYXJjaFRleHQQAhgEIAA"
+      }
+    ]
+  },
+  {
+    id: "seochon",
+    name: "서촌·안국",
+    short: "서촌·안국",
+    color: "#A6711C",
+    vibe: "현대미술관 전시 관람 후 한옥 골목 베이커리와 조용한 저녁",
+    station: "안국역 · 경복궁역",
+    budget: "2인 약 10~15만 원",
+    duration: "반나절 (5~6시간)",
+    stops: [
+      {
+        id: "seochon-1",
+        step: "1",
+        time: "오후 1시 반",
+        cat: "미술관 전시",
+        name: "국립현대미술관 서울",
+        addr: "서울특별시 종로구 삼청로 30",
+        lat: 37.578833,
+        lng: 126.980428,
+        rating: "4.7 (4,540)",
+        hours: "수·토 10:00–21:00 · 그 외 10:00–18:00",
+        phone: "+82 2-3701-9500",
+        desc: "수·토요일엔 밤 9시까지 야간 개장해요. 넓은 건축 공간과 중정만 걸어도 기분이 환기돼요.",
+        url: "https://maps.google.com/?cid=18118236120373634053&g_mp=Cidnb29nbGUubWFwcy5wbGFjZXMudjEuUGxhY2VzLlNlYXJjaFRleHQQAhgEIAA"
+      },
+      {
+        id: "seochon-2",
+        step: "2",
+        time: "오후 3시 반",
+        cat: "베이커리·카페",
+        name: "레스피레베이커리",
+        addr: "서울특별시 종로구 효자로13길 40-7",
+        lat: 37.582761,
+        lng: 126.972135,
+        rating: "4.9 (546)",
+        hours: "평일 08:30–18:00 · 주말 09:00–19:00",
+        phone: "",
+        desc: "서촌 골목 안쪽의 아늑한 베이커리 브런치 카페. 경복궁 돌담 따라 걸어 이동하기 좋아요.",
+        url: "https://maps.google.com/?cid=6302586033980394942&g_mp=Cidnb29nbGUubWFwcy5wbGFjZXMudjEuUGxhY2VzLlNlYXJjaFRleHQQAhgEIAA"
+      },
+      {
+        id: "seochon-3",
+        step: "3",
+        time: "오후 6시",
+        cat: "저녁·다이닝",
+        name: "틴서울 tiiin seoul",
+        addr: "서울특별시 종로구 체부동 133",
+        lat: 37.577636,
+        lng: 126.971072,
+        rating: "5.0 (264)",
+        hours: "매일 11:30 – 21:50",
+        phone: "+82 10-2484-1206",
+        desc: "구글 평점 5.0을 유지 중인 체부동 인기 레스토랑. 조용하고 특별한 저녁 코스로 딱이에요.",
+        url: "https://maps.google.com/?cid=4323095683613417712&g_mp=Cidnb29nbGUubWFwcy5wbGFjZXMudjEuUGxhY2VzLlNlYXJjaFRleHQQAhgEIAA"
+      }
+    ]
+  }
+];
+
+const TOTAL_STOPS = AREAS.reduce((acc, a) => acc + a.stops.length, 0);
+const areaById = id => AREAS.find(a => a.id === id) || null;
+const stopInArea = (area, id) => (area ? (area.stops.find(s => s.id === id) || area.stops[0]) : null);
+const courseDoc = id => data.courseState[id] || {};
+const isAreaFav = id => !!courseDoc('area_' + id).fav;
+const areaMemoText = id => String(courseDoc('area_' + id).memo || '');
+const isStopDone = id => !!courseDoc('stop_' + id).done;
+function courseDoneCount() {
+  let n = 0;
+  AREAS.forEach(a => a.stops.forEach(s => { if (isStopDone(s.id)) n++; }));
+  return n;
+}
+
+// 선택한 동네·장소와 메모 입력 중 초안은 이 기기에서만 기억한다
+const cs = {
+  area: 'mullae', stop: 'mullae-1', favOnly: false,
+  memoTimer: 0, memoDraft: null,
+  map: null, layer: null, pins: {}, pinsArea: '', mapSeq: 0, fittedArea: '',
+};
+
+function applyDateMode() {
+  const m = dv.mode === 'course' ? 'course' : 'place';
+  const place = $('#date-place-pane'), course = $('#date-course-pane'), stats = $('#dc-stats');
+  if (place) place.hidden = m !== 'place';
+  if (course) course.hidden = m !== 'course';
+  if (stats) stats.hidden = m !== 'course';
+  document.querySelectorAll('.dc-switch [data-v]').forEach(b => {
+    const on = b.dataset.v === m;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+}
+function reenterPlacePane() {
+  renderDateChips();
+  if (dv.status === 'idle' || dv.status === 'error') loadPlaces();
+  else requestAnimationFrame(() => renderMap());
+  if (!dv.wx) loadWeather();
+}
+function setDateMode(mode) {
+  const m = mode === 'course' ? 'course' : 'place';
+  if (dv.mode === m) return;
+  flushMemo();
+  dv.mode = m;
+  applyDateMode();
+  if (!dv.built) return;
+  if (m === 'course') renderCourse();
+  else reenterPlacePane();
+}
+
+function buildCoursePane() {
+  const pane = $('#date-course-pane');
+  if (!pane || pane.dataset.built) return;
+  pane.dataset.built = '1';
+  pane.innerHTML = `
+    <div class="dc-actionbar">
+      <button type="button" class="dc-shuffle" data-action="dc-shuffle">🎲 랜덤 뽑기</button>
+      <button type="button" class="dc-filter" id="dc-fav-filter" data-action="dc-fav-only" aria-pressed="false">♡ 찜만</button>
+    </div>
+    <div class="dc-tabs-wrap"><div class="dc-tabs" role="tablist" aria-label="동네 선택" id="dc-areas"></div></div>
+    <div class="dc-empty" id="dc-empty" hidden>아직 찜한 동네가 없어요. 마음에 드는 동네 오른쪽 위 하트를 눌러 모아 두세요.</div>
+    <div id="dc-body">
+      <section class="dc-hero" id="dc-hero"></section>
+      <div class="dc-stops" id="dc-stops"></div>
+      <section class="dc-map-panel" id="dc-map-panel">
+        <div class="dc-map-head">
+          <h3 id="dc-map-title"></h3>
+          <p class="dc-map-addr" id="dc-map-addr"></p>
+          <p class="dc-map-hours" id="dc-map-hours"></p>
+        </div>
+        <div class="dc-map" id="dc-map"></div>
+      </section>
+      <section class="dc-memo" id="dc-memo-box">
+        <label for="dc-memo" id="dc-memo-label">메모</label>
+        <textarea id="dc-memo" maxlength="500" placeholder="예: 주말 3시에 만나기, 저녁 웨이팅 미리 확인하기"></textarea>
+        <p class="dc-memo-hint">입력하면 둘 다 보이게 자동 저장돼요.</p>
+      </section>
+      <p class="dc-source">장소·좌표·영업시간·별점: Google Maps (2026-12-28 조회 기준)</p>
+    </div>`;
+}
+
+/* ----- courseState 문서 쓰기 -----
+   couples/{room}/courseState/area_{areaId} : { id, areaId, fav, memo, updatedAt }
+   couples/{room}/courseState/stop_{stopId} : { id, stopId, done, updatedAt }
+   항목마다 문서가 달라서 한쪽이 별표를 눌러도 다른 쪽 메모·스탬프를 덮지 않는다. */
+function toggleAreaFav(areaId) {
+  const area = areaById(areaId);
+  if (!area) return;
+  const id = 'area_' + areaId;
+  const cur = courseDoc(id);
+  const draft = cs.memoDraft && cs.memoDraft.areaId === areaId ? cs.memoDraft.value.slice(0, 500) : null;
+  const doc = Object.assign({}, cur, {
+    id, areaId, fav: !cur.fav,
+    memo: draft != null ? draft : String(cur.memo || ''),
+  });
+  if (putDoc('courseState', doc)) renderCourse();
+}
+function toggleStopDone(stopId) {
+  if (!AREAS.some(a => a.stops.some(s => s.id === stopId))) return;
+  const id = 'stop_' + stopId;
+  const cur = courseDoc(id);
+  const doc = Object.assign({}, cur, { id, stopId, done: !cur.done });
+  if (putDoc('courseState', doc)) renderCourse();
+}
+function saveAreaMemo(areaId, memo) {
+  const id = 'area_' + areaId;
+  const cur = courseDoc(id);
+  const text = String(memo || '').slice(0, 500);
+  if (String(cur.memo || '') === text) return true;
+  const doc = Object.assign({}, cur, { id, areaId, memo: text, fav: !!cur.fav });
+  return putDoc('courseState', doc);
+}
+function flushMemo() {
+  if (cs.memoTimer) { clearTimeout(cs.memoTimer); cs.memoTimer = 0; }
+  const d = cs.memoDraft;
+  if (!d) return;
+  cs.memoDraft = null;
+  if (!saveAreaMemo(d.areaId, d.value) && !cs.memoDraft) cs.memoDraft = d; // 연결 준비 중이면 초안 유지
+}
+function queueMemoSave(areaId, value) {
+  cs.memoDraft = { areaId, value };
+  if (cs.memoTimer) clearTimeout(cs.memoTimer);
+  cs.memoTimer = setTimeout(() => {
+    cs.memoTimer = 0;
+    const d = cs.memoDraft;
+    if (!d) return;
+    cs.memoDraft = null;
+    if (!saveAreaMemo(d.areaId, d.value) && !cs.memoDraft) cs.memoDraft = d;
+  }, 600);
+}
+
+/* ----- 추천 코스 지도 (앱의 Leaflet 로더 재사용) ----- */
+async function syncCourseMap(focus) {
+  const box = $('#dc-map');
+  const area = areaById(cs.area);
+  const stop = stopInArea(area, cs.stop);
+  if (!box || !area || !stop) return;
+  const seq = ++cs.mapSeq;
+  let L;
+  try { L = await loadLeaflet(); } catch (e) {
+    if (seq !== cs.mapSeq || !box.isConnected) return;
+    box.classList.add('off');
+    box.innerHTML = '<div class="map-off">지도를 불러오지 못했어요 · 인터넷 연결을 확인해 주세요</div>';
+    cs.map = null; cs.layer = null; cs.pins = {}; cs.pinsArea = '';
+    return;
+  }
+  if (seq !== cs.mapSeq || state.tab !== 'date' || dv.mode !== 'course' || !box.isConnected) return;
+  if (!cs.map) {
+    box.classList.remove('off');
+    box.innerHTML = '';
+    cs.map = L.map(box, { zoomControl: false, scrollWheelZoom: false, attributionControl: true }).setView([stop.lat, stop.lng], 15, { animate: false });
+    L.control.zoom({ position: 'bottomright' }).addTo(cs.map);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>',
+    }).addTo(cs.map);
+    cs.map.attributionControl.setPrefix(false);
+    cs.layer = L.layerGroup().addTo(cs.map);
+    cs.pinsArea = ''; cs.fittedArea = '';
+  }
+  cs.map.invalidateSize();
+  if (cs.pinsArea !== area.id) {
+    cs.layer.clearLayers();
+    cs.pins = {};
+    area.stops.forEach(s => {
+      const m = L.marker([s.lat, s.lng], {
+        icon: L.divIcon({ className: 'dc-pin', html: `<b style="--pc:${area.color}"><span>${esc(s.step)}</span></b>`, iconSize: [28, 34], iconAnchor: [14, 34] }),
+        title: s.name, riseOnHover: true,
+      }).addTo(cs.layer);
+      m.on('click', () => selectCourseStop(s.id, false));
+      cs.pins[s.id] = m;
+    });
+    cs.pinsArea = area.id;
+  }
+  area.stops.forEach(s => {
+    const m = cs.pins[s.id];
+    if (!m) return;
+    const on = s.id === stop.id;
+    const el = m.getElement && m.getElement();
+    if (el) el.classList.toggle('on', on);
+    if (m.setZIndexOffset) m.setZIndexOffset(on ? 1000 : 0);
+  });
+  if (focus) {
+    cs.map.setView([stop.lat, stop.lng], Math.max(cs.map.getZoom(), 17), { animate: !document.hidden });
+    cs.fittedArea = area.id;
+  } else if (cs.fittedArea !== area.id) {
+    cs.map.fitBounds(area.stops.map(s => [s.lat, s.lng]), { padding: [32, 32], maxZoom: 16, animate: false });
+    cs.fittedArea = area.id;
+  }
+}
+function selectCourseStop(id, focusMap) {
+  const area = areaById(cs.area);
+  if (!area || !area.stops.some(s => s.id === id)) return;
+  cs.stop = id;
+  renderCourse();
+  if (focusMap) {
+    syncCourseMap(true);
+    const panel = $('#dc-map-panel');
+    if (panel) panel.scrollIntoView({ behavior: document.hidden ? 'auto' : 'smooth', block: 'center' });
+  }
+}
+
+/* ----- 추천 코스 화면 ----- */
+function renderCourse() {
+  const pane = $('#date-course-pane');
+  if (!pane || !pane.dataset.built) return;
+  const stats = $('#dc-stats');
+  if (stats) stats.innerHTML = `가본 곳 <strong>${courseDoneCount()}</strong>/${TOTAL_STOPS}`;
+  const filterBtn = $('#dc-fav-filter');
+  if (filterBtn) {
+    filterBtn.setAttribute('aria-pressed', cs.favOnly ? 'true' : 'false');
+    filterBtn.textContent = cs.favOnly ? '♥ 찜만' : '♡ 찜만';
+  }
+  const visible = cs.favOnly ? AREAS.filter(a => isAreaFav(a.id)) : AREAS;
+  const tabsEl = $('#dc-areas');
+  if (tabsEl) {
+    tabsEl.innerHTML = visible.map(a => {
+      const n = a.stops.filter(s => isStopDone(s.id)).length;
+      const on = a.id === cs.area;
+      return `<button type="button" class="dc-area${on ? ' on' : ''}" role="tab" aria-selected="${on ? 'true' : 'false'}" data-action="dc-area" data-area="${esc(a.id)}" style="--tab-color:${a.color}">
+        <span class="t-name">${isAreaFav(a.id) ? '♥ ' : ''}${esc(a.short)}</span>
+        <span class="t-meta">가봄 ${n}/${a.stops.length}</span></button>`;
+    }).join('');
+    const onTab = tabsEl.querySelector('.dc-area.on');
+    if (onTab && tabsEl.clientWidth > 0) { // 가로 스트립만 살짝 옆으로 (페이지는 안 움직임)
+      const tr = tabsEl.getBoundingClientRect(), br = onTab.getBoundingClientRect();
+      if (br.left < tr.left + 14) tabsEl.scrollLeft += br.left - tr.left - 14;
+      else if (br.right > tr.right - 14) tabsEl.scrollLeft += br.right - tr.right + 14;
+    }
+  }
+  const empty = !visible.length;
+  const emptyEl = $('#dc-empty'), bodyEl = $('#dc-body');
+  if (emptyEl) emptyEl.hidden = !empty;
+  if (bodyEl) bodyEl.hidden = empty;
+  if (empty) return;
+
+  let area = visible.find(a => a.id === cs.area);
+  if (!area) { area = visible[0]; cs.area = area.id; cs.stop = area.stops[0].id; cs.fittedArea = ''; }
+  let stop = area.stops.find(s => s.id === cs.stop);
+  if (!stop) { stop = area.stops[0]; cs.stop = stop.id; }
+  const faved = isAreaFav(area.id);
+
+  const hero = $('#dc-hero');
+  if (hero) {
+    hero.style.setProperty('--hero-color', area.color);
+    hero.innerHTML = `
+      <div class="dc-hero-top">
+        <div>
+          <h3>${esc(area.name)}</h3>
+          <p class="dc-hero-vibe">${esc(area.vibe)}</p>
+        </div>
+        <button type="button" class="dc-hero-fav" data-action="dc-fav" data-area="${esc(area.id)}" aria-label="이 동네 찜하기" aria-pressed="${faved ? 'true' : 'false'}">${faved ? '♥' : '♡'}</button>
+      </div>
+      <div class="dc-hero-facts">
+        <span>📍 ${esc(area.station)}</span>
+        <span>⏱ ${esc(area.duration)}</span>
+        <span>💳 ${esc(area.budget)}</span>
+      </div>`;
+  }
+
+  const stopsEl = $('#dc-stops');
+  if (stopsEl) {
+    stopsEl.style.setProperty('--hero-color', area.color);
+    stopsEl.innerHTML = area.stops.map(s => {
+      const done = isStopDone(s.id), sel = s.id === stop.id;
+      const tel = String(s.phone || '').replace(/[^\d+]/g, '');
+      const naverQ = `${area.name} ${s.name}`;
+      return `<article class="dc-stop${sel ? ' is-sel' : ''}${done ? ' is-done' : ''}" data-stop="${esc(s.id)}">
+        <div class="dc-step">
+          <div class="dc-step-num">${esc(s.step)}</div>
+          <div class="dc-step-time">${esc(s.time)}</div>
+        </div>
+        <div class="dc-stop-body">
+          <div class="dc-stop-head">
+            <div class="dc-stop-titles">
+              <h3 class="dc-stop-name">${esc(s.name)}</h3>
+              <span class="dc-stop-cat">${esc(s.cat)}</span>
+            </div>
+            <div class="dc-stamp-badge" aria-hidden="true">가봤어요</div>
+          </div>
+          <p class="dc-stop-desc">${esc(s.desc)}</p>
+          <div class="dc-stop-meta"><span>★ ${esc(s.rating)}</span><span>🕒 ${esc(s.hours)}</span></div>
+          <p class="dc-stop-addr">📍 ${esc(s.addr)}</p>
+          <div class="dc-stop-acts">
+            <button type="button" class="dc-act dc-stamp-btn" data-action="dc-stamp" data-stop="${esc(s.id)}" aria-pressed="${done ? 'true' : 'false'}">${done ? '✓ 가봤어요 취소' : '○ 가봤어요'}</button>
+            <button type="button" class="dc-act dc-map-btn${sel ? ' is-on' : ''}" data-action="dc-map" data-stop="${esc(s.id)}">📍 지도</button>
+            <button type="button" class="dc-act dc-add" data-action="dc-add" data-stop="${esc(s.id)}">+ 데이트 일정</button>
+            <a class="dc-act dc-link s-naver" href="https://map.naver.com/p/search/${enc(naverQ)}" target="_blank" rel="noopener noreferrer">네이버 지도</a>
+            <a class="dc-act dc-link s-google" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">구글 지도</a>
+            ${tel ? `<a class="dc-act dc-link dc-tel" href="tel:${esc(tel)}">📞 전화</a>` : ''}
+          </div>
+        </div>
+      </article>`;
+    }).join('');
+  }
+
+  const panel = $('#dc-map-panel');
+  if (panel) panel.style.setProperty('--hero-color', area.color);
+  const mt = $('#dc-map-title'); if (mt) mt.textContent = `${stop.step}. ${stop.name}`;
+  const ma = $('#dc-map-addr'); if (ma) ma.textContent = stop.addr;
+  const mh = $('#dc-map-hours'); if (mh) mh.textContent = `영업: ${stop.hours} · ★ ${stop.rating}`;
+
+  const memoBox = $('#dc-memo-box');
+  if (memoBox) memoBox.style.setProperty('--hero-color', area.color);
+  const memoLabel = $('#dc-memo-label'); if (memoLabel) memoLabel.textContent = area.name + ' 메모';
+  const memoEl = $('#dc-memo');
+  if (memoEl) {
+    const draft = cs.memoDraft && cs.memoDraft.areaId === area.id ? cs.memoDraft.value : null;
+    const want = draft != null ? draft : areaMemoText(area.id);
+    if (memoEl.dataset.area !== area.id) {
+      memoEl.dataset.area = area.id;
+      memoEl.value = want;
+    } else if (document.activeElement !== memoEl && memoEl.value !== want) {
+      memoEl.value = want;
+    }
+  }
+  syncCourseMap(false);
 }
 
 /* =====================================================================
@@ -2096,6 +2721,7 @@ const actions = {
     if (!t) return;
     const q = t.dest || t.title;
     closeLayers(layers.length);
+    dv.mode = 'place';
     switchTab('date');
     toast(`'${q}' 주변을 찾는 중…`);
     geocode(String(q).trim().slice(0, 40))
@@ -2161,6 +2787,39 @@ const actions = {
     f.elements.kw.value = '';
     set('cuis', ''); set('award', ''); set('sort', 'dist');
     set('radius', String(CATS[cat] ? CATS[cat].r : 1000));
+  },
+  'date-mode': t => setDateMode(t.dataset.v),
+  'dc-area': t => {
+    const a = areaById(t.dataset.area);
+    if (!a) return;
+    if (cs.area !== a.id) {
+      flushMemo();
+      cs.area = a.id;
+      cs.stop = a.stops[0].id;
+      cs.fittedArea = '';
+    }
+    renderCourse();
+  },
+  'dc-fav-only': () => { cs.favOnly = !cs.favOnly; renderCourse(); },
+  'dc-shuffle': () => {
+    flushMemo();
+    const pool = AREAS.filter(a => a.id !== cs.area);
+    const pick = pool[Math.floor(Math.random() * pool.length)] || AREAS[0];
+    cs.favOnly = false;
+    cs.area = pick.id; cs.stop = pick.stops[0].id; cs.fittedArea = '';
+    renderCourse();
+    const main = $('#main');
+    if (main) main.scrollTo({ top: 0, behavior: document.hidden ? 'auto' : 'smooth' });
+    toast(`🎲 오늘의 코스는 ${pick.name}`);
+  },
+  'dc-fav': t => toggleAreaFav(t.dataset.area),
+  'dc-stamp': t => toggleStopDone(t.dataset.stop),
+  'dc-map': t => selectCourseStop(t.dataset.stop, true),
+  'dc-add': t => {
+    const area = areaById(cs.area);
+    const s = area && area.stops.find(x => x.id === t.dataset.stop);
+    if (!s) return;
+    openEventSheet(null, { title: s.name, place: `${s.name} (${area.name})`.slice(0, 80), type: 'date', owner: 'both' });
   },
 
   // 설정
@@ -2330,6 +2989,14 @@ function bindEvents() {
       if (both) both.checked = true;
     }
   });
+  document.addEventListener('input', e => {
+    const t = e.target;
+    if (t && t.id === 'dc-memo' && cs.area) queueMemoSave(cs.area, t.value);
+  });
+  document.addEventListener('focusout', e => {
+    const t = e.target;
+    if (t && t.id === 'dc-memo' && cs.memoDraft) flushMemo();
+  });
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && layers.length) closeLayers(1); });
 
   // 달력 세로 스크롤: 끝에 가까워지면 달을 이어 붙이고, 상단 제목을 현재 달로 갱신
@@ -2361,7 +3028,7 @@ function bindEvents() {
     if (hiddenAt && Date.now() - hiddenAt > 10000 && state.tab === 'cal' && !layers.length) settleToday();
     hiddenAt = 0;
   };
-  document.addEventListener('visibilitychange', () => { if (document.hidden) hiddenAt = Date.now(); else onReturn(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { hiddenAt = Date.now(); if (cs.memoDraft) flushMemo(); } else onReturn(); });
   window.addEventListener('pageshow', e => { if (e.persisted) { hiddenAt = hiddenAt || 1; onReturn(); } });
   window.addEventListener('beforeinstallprompt', e => {
     e.preventDefault();
