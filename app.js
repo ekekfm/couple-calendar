@@ -368,6 +368,7 @@ async function connectCloud() {
       snap.forEach(d => { map[d.id] = Object.assign({}, d.data(), { id: d.id }); });
       data.courseState = map;
       saveData();
+      if (!snap.metadata.fromCache) flushAutoPending();
       if (state.tab === 'date' && dv.mode === 'course') renderCourse();
     }, onErr);
   } catch (e) {
@@ -1515,7 +1516,7 @@ function enterDate() {
     const r = settings.region;
     dv.region = r && typeof r.lat === 'number' && typeof r.lon === 'number' && r.name ? r : PRESETS[0];
     $('#view-date').innerHTML = `
-      <div class="sec-head dc-head"><h2>데이트</h2><span class="dc-stats" id="dc-stats" hidden>가본 곳 <strong>0</strong>/${TOTAL_STOPS}</span></div>
+      <div class="sec-head dc-head"><h2>데이트</h2><span class="dc-stats" id="dc-stats" hidden>가본 곳 <strong>0</strong>/0</span></div>
       <div class="dc-switch" role="tablist" aria-label="데이트 화면 전환">
         <button type="button" role="tab" data-action="date-mode" data-v="place">장소 찾기</button>
         <button type="button" role="tab" data-action="date-mode" data-v="course">추천 코스</button>
@@ -1537,7 +1538,7 @@ function enterDate() {
     buildCoursePane();
   }
   applyDateMode();
-  if (dv.mode === 'course') { renderCourse(); return; }
+  if (dv.mode === 'course') { initializeCourse(); renderCourse(); return; }
   reenterPlacePane();
 }
 function renderDateChips() {
@@ -2208,25 +2209,287 @@ const AREAS = [
   }
 ];
 
-const TOTAL_STOPS = AREAS.reduce((acc, a) => acc + a.stops.length, 0);
-const areaById = id => AREAS.find(a => a.id === id) || null;
-const stopInArea = (area, id) => (area ? (area.stops.find(s => s.id === id) || area.stops[0]) : null);
+/* ----- 자동 추천 코스: 한 지역의 OSM 후보로 세 단계 조합 ----- */
+const COURSE_STAGES = ['산책·볼거리', '카페·디저트', '맛집·술집'];
+const COURSE_RAD = 2500;
+const COURSE_COLOR = '#285cb8';
+const courseHash = text => {
+  let h = 2166136261;
+  for (const c of String(text)) { h ^= c.codePointAt(0); h = Math.imul(h, 16777619); }
+  return (h >>> 0).toString(36);
+};
+const validRegion = r => r && typeof r.name === 'string' && Number.isFinite(r.lat) && Number.isFinite(r.lon) && Math.abs(r.lat) <= 90 && Math.abs(r.lon) <= 180;
+function courseRegion(r, oldId) {
+  return { name: String(r.name).slice(0, 80), lat: Number(r.lat), lon: Number(r.lon),
+    id: oldId || ('r_' + courseHash(r.lat.toFixed(3) + ',' + r.lon.toFixed(3))) };
+}
+const courseRegions = new Map();
+PRESETS.forEach(r => { const p = courseRegion(r); courseRegions.set(p.id, p); });
+// 기존 큐레이션 ID는 유지하여 찜/메모/방문 기록을 잃지 않음.
+AREAS.forEach(a => {
+  const p = courseRegion({ name: a.name, lat: a.stops[0].lat, lon: a.stops[0].lng }, a.id);
+  courseRegions.set(p.id, p);
+});
 const courseDoc = id => data.courseState[id] || {};
 const isAreaFav = id => !!courseDoc('area_' + id).fav;
 const areaMemoText = id => String(courseDoc('area_' + id).memo || '');
 const isStopDone = id => !!courseDoc('stop_' + id).done;
-function courseDoneCount() {
-  let n = 0;
-  AREAS.forEach(a => a.stops.forEach(s => { if (isStopDone(s.id)) n++; }));
-  return n;
-}
-
-// 선택한 동네·장소와 메모 입력 중 초안은 이 기기에서만 기억한다
+const autoId = id => 'auto_' + id;
+const getAuto = id => {
+  const remote = courseDoc(autoId(id));
+  const pending = cs.pending[autoId(id)];
+  return pending && (pending.updatedAt || 0) >= (remote.updatedAt || 0) ? pending : remote;
+};
 const cs = {
-  area: 'mullae', stop: 'mullae-1', favOnly: false,
-  memoTimer: 0, memoDraft: null,
+  area: '', stop: '', route: 0, favOnly: false, status: 'idle', note: '', seq: 0, pools: new Map(),
+  pending: LS.get('cc.coursePending', {}) || {}, memoTimer: 0, memoDraft: null,
   map: null, layer: null, pins: {}, pinsArea: '', mapSeq: 0, fittedArea: '',
 };
+function allCourseRegions() {
+  Object.values(data.courseState).concat(Object.values(cs.pending)).forEach(d => {
+    if (d && typeof d.regionSlug === 'string' && validRegion(d.region) &&
+        /^[a-z0-9_-]+$/.test(d.regionSlug)) {
+      courseRegions.set(d.regionSlug, { ...d.region, id: d.regionSlug });
+    }
+  });
+  return [...courseRegions.values()];
+}
+const currentRegion = () => courseRegions.get(cs.area);
+function currentRoutes() {
+  const routes = getAuto(cs.area).routes;
+  return Array.isArray(routes) ? routes.filter(r => r && Array.isArray(r.stops) && r.stops.length === 3 &&
+    r.stops.every(s => s && typeof s.id === 'string' && Number.isFinite(s.lat) && Number.isFinite(s.lng))) : [];
+}
+function areaById(id) {
+  const region = courseRegions.get(id);
+  if (!region) return null;
+  const saved = getAuto(id).routes;
+  const routes = id === cs.area ? currentRoutes() : (Array.isArray(saved) ? saved : []);
+  const r = routes[Math.min(cs.route, Math.max(0, routes.length - 1))];
+  return { ...region, short: region.name, color: COURSE_COLOR, stops: r ? r.stops : [] };
+}
+const stopInArea = (area, id) => area && (area.stops.find(s => s.id === id) || area.stops[0]);
+function persistAuto(region, routes, locks) {
+  const id = autoId(region.id);
+  const doc = { id, regionSlug: region.id, region: { name: region.name, lat: region.lat, lon: region.lon },
+    routes, locks, updatedAt: Date.now() };
+  if (cloud.on && !cloud.ready) {
+    cs.pending[id] = doc; LS.set('cc.coursePending', cs.pending);
+  } else {
+    delete cs.pending[id]; LS.set('cc.coursePending', cs.pending);
+    putDoc('courseState', doc);
+  }
+}
+function flushAutoPending() {
+  if (cloud.on && !cloud.ready) return;
+  for (const [id, doc] of Object.entries(cs.pending)) {
+    delete cs.pending[id];
+    if ((courseDoc(id).updatedAt || 0) <= doc.updatedAt) putDoc('courseState', doc);
+  }
+  LS.set('cc.coursePending', cs.pending);
+}
+function stageFor(tags) {
+  if (/^(cafe|ice_cream)$/.test(tags.amenity || '') || /^(bakery|pastry|confectionery|chocolate)$/.test(tags.shop || '')) return 1;
+  if (/^(restaurant|bar|pub|biergarten)$/.test(tags.amenity || '')) return 2;
+  if (/^(attraction|museum|gallery|viewpoint|artwork|zoo|aquarium|theme_park)$/.test(tags.tourism || '') ||
+      /^(park|garden|nature_reserve)$/.test(tags.leisure || '') ||
+      /^(monument|memorial|castle|ruins|archaeological_site)$/.test(tags.historic || '')) return 0;
+  return -1;
+}
+const normalName = s => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+function samePlace(a, b) {
+  return a.id === b.id || (normalName(a.name) === normalName(b.name) &&
+    haversine(a.lat, a.lng, b.lat, b.lng) < 150);
+}
+function existingStopId(name, lat, lng, fallback) {
+  const found = AREAS.flatMap(a => a.stops).find(s => samePlace(s, { id: fallback, name, lat, lng }));
+  return found ? found.id : fallback;
+}
+function makeCourseStop(p, stage, id, source) {
+  const name = String(p.name || '').trim().slice(0, 80), lat = Number(p.lat), lng = Number(p.lon ?? p.lng);
+  if (!name || !Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  const stopId = existingStopId(name, lat, lng, id);
+  const kind = String(p.kind || COURSE_STAGES[stage]).slice(0, 60);
+  return { id: stopId, step: String(stage + 1), time: ['1차','2차','3차'][stage], cat: kind,
+    name, lat, lng, addr: String(p.addr || '지도에서 위치 확인').slice(0, 140),
+    hours: String(p.hours || '방문 전 확인').slice(0, 100), phone: String(p.phone || '').slice(0, 40),
+    rating: '', desc: source === '미쉐린' ? '미쉐린 가이드 수록 후보 · 영업 여부는 방문 전 확인' : '지도에 등록된 ' + kind + ' · 운영 여부는 방문 전 확인',
+    source, url: 'https://www.google.com/maps/search/?api=1&query=' + enc(name + ' ' + lat + ',' + lng) };
+}
+function osmCourseStop(e, region) {
+  const t = e.tags || {}, stage = stageFor(t);
+  const lat = Number(e.lat ?? e.center?.lat), lon = Number(e.lon ?? e.center?.lon);
+  if (stage < 0 || !Number.isFinite(lat) || !Number.isFinite(lon) || haversine(region.lat, region.lon, lat, lon) > COURSE_RAD) return null;
+  const kind = KIND[t.amenity] || KIND[t.shop] || KIND[t.tourism] || KIND[t.leisure] ||
+    COURSE_STAGES[stage];
+  const addr = [t['addr:city'], t['addr:district'], t['addr:street'], t['addr:housenumber']].filter(Boolean).join(' ');
+  const s = makeCourseStop({ name: t['name:ko'] || t.name, lat, lon, kind, addr,
+    hours: t.opening_hours, phone: t.phone || t['contact:phone'] }, stage, 'osm-' + e.type + '-' + e.id, 'OpenStreetMap');
+  return s ? { stage, stop: s } : null;
+}
+function uniquePool(list) {
+  const result = [];
+  list.forEach(s => { if (s && !result.some(x => samePlace(x, s))) result.push(s); });
+  return result;
+}
+async function loadCoursePool(region) {
+  if (cs.pools.has(region.id)) return cs.pools.get(region.id);
+  // Nominatim은 직접 지역 검색에만 사용. 반경 POI는 한 번의 Overpass 검색으로 모음.
+  const around = '(around:' + COURSE_RAD + ',' + region.lat + ',' + region.lon + ')';
+  const query = '[out:json][timeout:22];(' +
+    'nwr' + around + '["name"]["tourism"~"^(attraction|museum|gallery|viewpoint|artwork|zoo|aquarium|theme_park)$"];' +
+    'nwr' + around + '["name"]["leisure"~"^(park|garden|nature_reserve)$"];' +
+    'nwr' + around + '["name"]["historic"~"^(monument|memorial|castle|ruins|archaeological_site)$"];' +
+    'nwr' + around + '["name"]["amenity"~"^(cafe|ice_cream|restaurant|bar|pub|biergarten)$"];' +
+    'nwr' + around + '["name"]["shop"~"^(bakery|pastry|confectionery|chocolate)$"];);out center;';
+  const pool = [[], [], []];
+  let osmOK = false;
+  try {
+    const res = await fetchT('https://overpass-api.de/api/interpreter?data=' + enc(query), {}, 28000);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const j = await res.json();
+    if (!Array.isArray(j.elements) || j.remark) throw new Error('Overpass incomplete');
+    j.elements.forEach(e => { const p = osmCourseStop(e, region); if (p) pool[p.stage].push(p.stop); });
+    osmOK = true;
+  } catch (e) { /* 연결 실패 시 기존 코스 및 검증된 큐레이션만 활용 */ }
+  if (nearCity(region)) {
+    try {
+      const m = (await loadMichelin()).map(x => michPlace(x, region)).filter(x => x && x.dist <= COURSE_RAD);
+      const ms = m.map(p => makeCourseStop(p, 2, 'mich-' + courseHash(p.name + p.lat.toFixed(4) + p.lon.toFixed(4)), '미쉐린'));
+      // 미쉐린 후보를 먼저 넣어 OSM과 중복될 때 출처를 보존한다.
+      pool[2] = ms.concat(pool[2]);
+    } catch (e) { /* 부가 후보가 없더라도 OSM은 유지 */ }
+  }
+  // 가까운 기존 5개 코스의 장소는 큐레이션 후보이자 기존 방문 ID의 연결점.
+  AREAS.forEach(a => a.stops.forEach((s, i) => {
+    if (haversine(region.lat, region.lon, s.lat, s.lng) <= COURSE_RAD) {
+      const cur = makeCourseStop({ ...s, lon: s.lng, kind: s.cat, hours: '' }, i, s.id, '기존 큐레이션');
+      if (cur) pool[i].push(cur);
+    }
+  }));
+  const savedRoutes = getAuto(region.id).routes;
+  const previous = Array.isArray(savedRoutes) ? savedRoutes : [];
+  previous.forEach(r => (r && Array.isArray(r.stops) ? r.stops : []).forEach((s, i) => { if (s && i < 3) pool[i].push(s); }));
+  const result = { pool: pool.map((list, i) => uniquePool(list).sort((a,b) =>
+    (i === 2 ? Number(b.source === '미쉐린') - Number(a.source === '미쉐린') : 0) ||
+    haversine(region.lat, region.lon, a.lat, a.lng) - haversine(region.lat, region.lon, b.lat, b.lng)).slice(0, 24)),
+    osmOK };
+  if (osmOK) cs.pools.set(region.id, result);
+  return result;
+}
+const routeKey = r => r.stops.map(s => s.id).join('|');
+function buildAutoRoutes(pool, locks = {}, previous = null, randomize = false) {
+  const stages = pool.map((list, i) => locks[i] ? [locks[i]] : uniquePool(list));
+  if (stages.some(l => !l.length)) return [];
+  const candidates = [];
+  for (const a of stages[0]) for (const b of stages[1]) for (const c of stages[2]) {
+    if (samePlace(a,b) || samePlace(a,c) || samePlace(b,c)) continue;
+    const stops = [a,b,c];
+    const dist = haversine(a.lat,a.lng,b.lat,b.lng) + haversine(b.lat,b.lng,c.lat,c.lng);
+    const changed = previous ? stops.filter((s,i) => !locks[i] && !samePlace(s, previous.stops[i])).length : 0;
+    candidates.push({ stops, dist, changed, score: dist + (randomize ? Math.random()*1800 : 0) });
+  }
+  candidates.sort((a,b) => (randomize ? b.changed-a.changed : 0) || a.score-b.score);
+  const result = [], used = [new Set(),new Set(),new Set()];
+  const seen = new Set();
+  for (let i = 0; i < 5; i++) {
+    const eligible = candidates.filter(r => !seen.has(routeKey(r)));
+    if (!eligible.length) break;
+    // 첫 코스는 거리/변경 수 우선, 이후 새로운 장소 조합을 최대한 보여준다.
+    const diversity = r => r.stops.reduce((n,s,j) => n + (!locks[j] && !used[j].has(s.id) ? 1 : 0), 0);
+    if (i) eligible.sort((a,b) => diversity(b)-diversity(a) || b.changed-a.changed || a.score-b.score);
+    const pick = eligible[0];
+    result.push({ stops: pick.stops, distance: Math.round(pick.dist) });
+    seen.add(routeKey(pick)); pick.stops.forEach((s,j) => used[j].add(s.id));
+  }
+  return result;
+}
+function initializeCourse() {
+  if (cs.area) return;
+  allCourseRegions();
+  const last = LS.get('cc.courseRegion', '');
+  const known = courseRegions.get(last) || courseRegion(dv.region || PRESETS[0]);
+  selectAutoRegion(known);
+}
+async function selectAutoRegion(region) {
+  if (!validRegion(region)) return;
+  flushMemo();
+  const r = region.id ? region : courseRegion(region);
+  courseRegions.set(r.id, r);
+  cs.area = r.id; cs.route = 0; cs.stop = ''; cs.fittedArea = '';
+  LS.set('cc.courseRegion', r.id);
+  const seq = ++cs.seq;
+  cs.status = currentRoutes().length ? 'ready' : 'loading'; cs.note = '';
+  const input = $('#dc-region-input'); if (input) input.value = r.name;
+  const msg = $('#dc-search-message'); if (msg) msg.textContent = '';
+  renderCourse();
+  if (currentRoutes().length) return; // 공유/로컬 캐시를 먼저 표시하고 재사용
+  const result = await loadCoursePool(r);
+  if (seq !== cs.seq || cs.area !== r.id) return;
+  const prior = currentRoutes(); // 다른 기기에서 그 동안 저장했으면 덮어쓰지 않는다
+  const locks = getAuto(r.id).locks || {};
+  const routes = prior.length ? prior : buildAutoRoutes(result.pool, locks);
+  cs.note = !result.osmOK ? '지도 검색 연결이 불안정해 저장된/큐레이션 후보만 사용했어요.' : '';
+  cs.status = routes.length ? 'ready' : 'empty';
+  if (!prior.length && routes.length) persistAuto(r, routes, locks);
+  if (!routes.length && !result.osmOK) cs.note = '지도 검색에 실패했어요. 인터넷 연결을 확인하고 다시 시도해 주세요.';
+  renderCourse();
+}
+async function searchAutoRegion(value) {
+  const q = String(value || '').trim().slice(0,80);
+  if (!q) return toast('지역 이름을 입력해 주세요');
+  const seq = ++cs.seq;
+  const msg = $('#dc-search-message'); if (msg) msg.textContent = '지역 찾는 중…';
+  try {
+    const known = allCourseRegions().find(r => r.name === q);
+    const r = known || await geocode(q);
+    if (seq !== cs.seq) return;
+    if (!r) { cs.status = currentRoutes().length ? 'ready' : 'empty'; renderCourse(); if (msg) msg.textContent = '지역을 찾지 못했어요. 구·동 또는 도시 이름을 확인해 주세요.'; return; }
+    cs.favOnly = false;
+    if (msg) msg.textContent = '';
+    await selectAutoRegion(r);
+  } catch (e) { if (seq === cs.seq) { cs.status = currentRoutes().length ? 'ready' : 'empty'; renderCourse(); if (msg) msg.textContent = '지역 검색 연결 실패 · 잠시 후 다시 시도해 주세요.'; } }
+}
+async function rerollCourse() {
+  const r = currentRegion();
+  if (!r || cs.status === 'loading') return;
+  const prev = currentRoutes()[cs.route];
+  const locks = getAuto(r.id).locks || {};
+  if (Object.keys(locks).length === 3) return toast('세 장소가 모두 잠겨 있어요. 먼저 잠금을 하나 풀어 주세요.');
+  const seq = ++cs.seq;
+  cs.status = 'loading'; renderCourse();
+  const result = await loadCoursePool(r);
+  if (seq !== cs.seq || r.id !== cs.area) return;
+  // 검색 중 상대방이 잠금을 변경했으면 최신 값 사용
+  const latestLocks = getAuto(r.id).locks || {};
+  const latest = currentRoutes()[cs.route] || prev;
+  const routes = buildAutoRoutes(result.pool, latestLocks, latest, true);
+  cs.status = routes.length || currentRoutes().length ? 'ready' : 'empty';
+  cs.note = !result.osmOK ? '지도 검색 연결 실패 · 저장된/큐레이션 후보로 다시 조합했어요.' : '';
+  if (routes.length) {
+    cs.route = 0; cs.stop = ''; cs.fittedArea = '';
+    persistAuto(r, routes, latestLocks);
+    const changed = !latest || routeKey(routes[0]) !== routeKey(latest);
+    toast(changed ? '현재 지역에서 새 코스를 골랐어요' : '다른 조합을 만들 후보가 부족해요');
+  } else if (!currentRoutes().length) cs.note = '세 단계에 필요한 장소가 부족해요. 인근 지역을 검색해 보세요.';
+  renderCourse();
+}
+function toggleCourseLock(index) {
+  const r = currentRegion(), route = currentRoutes()[cs.route];
+  if (!r || !route || ![0,1,2].includes(index) || cs.status === 'loading') return;
+  const locks = { ...(getAuto(r.id).locks || {}) };
+  if (locks[index]) delete locks[index]; else locks[index] = route.stops[index];
+  // 잠금 직후에도 다른 탭에서 잠긴 장소가 바뀌지 않도록 전체 후보를 다시 조합한다.
+  const pool = [[],[],[]];
+  (cs.pools.get(r.id)?.pool || [[],[],[]]).forEach((a,i) => pool[i].push(...a));
+  currentRoutes().forEach(a => a.stops.forEach((s,i) => pool[i].push(s)));
+  route.stops.forEach((s,i) => pool[i].push(s));
+  const others = buildAutoRoutes(pool, locks).filter(x => routeKey(x) !== routeKey(route));
+  const routes = [{stops: route.stops, distance: route.distance || 0}, ...others].slice(0,5);
+  cs.route = 0;
+  persistAuto(r, routes, locks);
+  renderCourse();
+}
 
 function applyDateMode() {
   const m = dv.mode === 'course' ? 'course' : 'place';
@@ -2253,7 +2516,7 @@ function setDateMode(mode) {
   dv.mode = m;
   applyDateMode();
   if (!dv.built) return;
-  if (m === 'course') renderCourse();
+  if (m === 'course') { initializeCourse(); renderCourse(); }
   else reenterPlacePane();
 }
 
@@ -2262,14 +2525,24 @@ function buildCoursePane() {
   if (!pane || pane.dataset.built) return;
   pane.dataset.built = '1';
   pane.innerHTML = `
+    <form class="dc-region-form" data-form="dc-region-search">
+      <label for="dc-region-input">어디에서 데이트할까요?</label>
+      <div class="dc-region-row"><input id="dc-region-input" name="region" type="search" maxlength="80" placeholder="예: 오류동, 강릉, 교토" autocomplete="off" required>
+      <button type="submit" class="dc-shuffle">검색</button></div>
+      <p id="dc-search-message" role="status" class="dc-sub"></p>
+    </form>
     <div class="dc-actionbar">
       <button type="button" class="dc-shuffle" data-action="dc-shuffle">🎲 랜덤 뽑기</button>
       <button type="button" class="dc-filter" id="dc-fav-filter" data-action="dc-fav-only" aria-pressed="false">♡ 찜만</button>
     </div>
-    <div class="dc-tabs-wrap"><div class="dc-tabs" role="tablist" aria-label="동네 선택" id="dc-areas"></div></div>
-    <div class="dc-empty" id="dc-empty" hidden>아직 찜한 동네가 없어요. 마음에 드는 동네 오른쪽 위 하트를 눌러 모아 두세요.</div>
+    <div class="dc-tabs-wrap"><div class="dc-tabs" role="tablist" aria-label="지역 선택" id="dc-areas"></div></div>
+    <div class="dc-empty" id="dc-empty" hidden>아직 찜한 지역이 없어요. 검색한 지역의 하트를 눌러 모아 두세요.</div>
     <div id="dc-body">
       <section class="dc-hero" id="dc-hero"></section>
+      <section class="dc-route-picker" aria-label="추천 경로 비교">
+        <h3>추천 경로</h3><p class="dc-sub" id="dc-course-status" role="status"></p>
+        <div id="dc-routes" class="dc-routes" role="tablist" aria-label="추천 코스 선택"></div>
+      </section>
       <div class="dc-stops" id="dc-stops"></div>
       <section class="dc-map-panel" id="dc-map-panel">
         <div class="dc-map-head">
@@ -2284,7 +2557,7 @@ function buildCoursePane() {
         <textarea id="dc-memo" maxlength="500" placeholder="예: 주말 3시에 만나기, 저녁 웨이팅 미리 확인하기"></textarea>
         <p class="dc-memo-hint">입력하면 둘 다 보이게 자동 저장돼요.</p>
       </section>
-      <p class="dc-source">장소·좌표·영업시간·별점: Google Maps (2026-12-28 조회 기준)</p>
+      <p class="dc-source">장소·좌표 © OpenStreetMap 기여자 · 미쉐린 목록(2026-11-09 기준) · 일부 기존 큐레이션<br>거리: 직선거리 합산(실제 도보 경로와 다름). 영업·예약은 방문 전 확인.</p>
     </div>`;
 }
 
@@ -2305,7 +2578,7 @@ function toggleAreaFav(areaId) {
   if (putDoc('courseState', doc)) renderCourse();
 }
 function toggleStopDone(stopId) {
-  if (!AREAS.some(a => a.stops.some(s => s.id === stopId))) return;
+  if (!currentRoutes().some(a => a.stops.some(s => s.id === stopId))) return;
   const id = 'stop_' + stopId;
   const cur = courseDoc(id);
   const doc = Object.assign({}, cur, { id, stopId, done: !cur.done });
@@ -2367,7 +2640,8 @@ async function syncCourseMap(focus) {
     cs.pinsArea = ''; cs.fittedArea = '';
   }
   cs.map.invalidateSize();
-  if (cs.pinsArea !== area.id) {
+  const pinKey = area.id + ':' + area.stops.map(s => s.id).join('|');
+  if (cs.pinsArea !== pinKey) {
     cs.layer.clearLayers();
     cs.pins = {};
     area.stops.forEach(s => {
@@ -2378,7 +2652,8 @@ async function syncCourseMap(focus) {
       m.on('click', () => selectCourseStop(s.id, false));
       cs.pins[s.id] = m;
     });
-    cs.pinsArea = area.id;
+    L.polyline(area.stops.map(s => [s.lat, s.lng]), { color: COURSE_COLOR, weight: 3, dashArray: '5 7', opacity: .75 }).addTo(cs.layer);
+    cs.pinsArea = pinKey;
   }
   area.stops.forEach(s => {
     const m = cs.pins[s.id];
@@ -2390,10 +2665,10 @@ async function syncCourseMap(focus) {
   });
   if (focus) {
     cs.map.setView([stop.lat, stop.lng], Math.max(cs.map.getZoom(), 17), { animate: !document.hidden });
-    cs.fittedArea = area.id;
-  } else if (cs.fittedArea !== area.id) {
+    cs.fittedArea = pinKey;
+  } else if (cs.fittedArea !== pinKey) {
     cs.map.fitBounds(area.stops.map(s => [s.lat, s.lng]), { padding: [32, 32], maxZoom: 16, animate: false });
-    cs.fittedArea = area.id;
+    cs.fittedArea = pinKey;
   }
 }
 function selectCourseStop(id, focusMap) {
@@ -2413,67 +2688,55 @@ function renderCourse() {
   const pane = $('#date-course-pane');
   if (!pane || !pane.dataset.built) return;
   const stats = $('#dc-stats');
-  if (stats) stats.innerHTML = `가본 곳 <strong>${courseDoneCount()}</strong>/${TOTAL_STOPS}`;
+  const all = allCourseRegions();
+  const visible = cs.favOnly ? all.filter(a => isAreaFav(a.id)) : all;
   const filterBtn = $('#dc-fav-filter');
   if (filterBtn) {
     filterBtn.setAttribute('aria-pressed', cs.favOnly ? 'true' : 'false');
     filterBtn.textContent = cs.favOnly ? '♥ 찜만' : '♡ 찜만';
   }
-  const visible = cs.favOnly ? AREAS.filter(a => isAreaFav(a.id)) : AREAS;
   const tabsEl = $('#dc-areas');
-  if (tabsEl) {
-    tabsEl.innerHTML = visible.map(a => {
-      const n = a.stops.filter(s => isStopDone(s.id)).length;
-      const on = a.id === cs.area;
-      return `<button type="button" class="dc-area${on ? ' on' : ''}" role="tab" aria-selected="${on ? 'true' : 'false'}" data-action="dc-area" data-area="${esc(a.id)}" style="--tab-color:${a.color}">
-        <span class="t-name">${isAreaFav(a.id) ? '♥ ' : ''}${esc(a.short)}</span>
-        <span class="t-meta">가봄 ${n}/${a.stops.length}</span></button>`;
-    }).join('');
-    const onTab = tabsEl.querySelector('.dc-area.on');
-    if (onTab && tabsEl.clientWidth > 0) { // 가로 스트립만 살짝 옆으로 (페이지는 안 움직임)
-      const tr = tabsEl.getBoundingClientRect(), br = onTab.getBoundingClientRect();
-      if (br.left < tr.left + 14) tabsEl.scrollLeft += br.left - tr.left - 14;
-      else if (br.right > tr.right - 14) tabsEl.scrollLeft += br.right - tr.right + 14;
-    }
-  }
+  if (tabsEl) tabsEl.innerHTML = visible.map(a => `<button type="button" class="dc-area${a.id === cs.area ? ' on' : ''}" role="tab" aria-selected="${a.id === cs.area}" data-action="dc-area" data-area="${esc(a.id)}">
+    <span class="t-name">${isAreaFav(a.id) ? '♥ ' : ''}${esc(a.name)}</span></button>`).join('');
   const empty = !visible.length;
-  const emptyEl = $('#dc-empty'), bodyEl = $('#dc-body');
-  if (emptyEl) emptyEl.hidden = !empty;
-  if (bodyEl) bodyEl.hidden = empty;
-  if (empty) return;
-
-  let area = visible.find(a => a.id === cs.area);
-  if (!area) { area = visible[0]; cs.area = area.id; cs.stop = area.stops[0].id; cs.fittedArea = ''; }
-  let stop = area.stops.find(s => s.id === cs.stop);
-  if (!stop) { stop = area.stops[0]; cs.stop = stop.id; }
-  const faved = isAreaFav(area.id);
-
-  const hero = $('#dc-hero');
-  if (hero) {
-    hero.style.setProperty('--hero-color', area.color);
-    hero.innerHTML = `
-      <div class="dc-hero-top">
-        <div>
-          <h3>${esc(area.name)}</h3>
-          <p class="dc-hero-vibe">${esc(area.vibe)}</p>
-        </div>
-        <button type="button" class="dc-hero-fav" data-action="dc-fav" data-area="${esc(area.id)}" aria-label="이 동네 찜하기" aria-pressed="${faved ? 'true' : 'false'}">${faved ? '♥' : '♡'}</button>
-      </div>
-      <div class="dc-hero-facts">
-        <span>📍 ${esc(area.station)}</span>
-        <span>⏱ ${esc(area.duration)}</span>
-        <span>💳 ${esc(area.budget)}</span>
-      </div>`;
+  $('#dc-empty').hidden = !empty;
+  $('#dc-body').hidden = empty;
+  if (empty) { if (stats) stats.textContent = "가본 곳 0/0"; return; }
+  if (!visible.some(a => a.id === cs.area)) {
+    if (cs.favOnly) { selectAutoRegion(visible[0]); return; }
+    if (!cs.area) return;
   }
-
+  const routes = currentRoutes();
+  cs.route = Math.min(cs.route, Math.max(0,routes.length-1));
+  const area = areaById(cs.area);
+  if (!area) return;
+  const locks = getAuto(cs.area).locks || {};
+  const stop = stopInArea(area, cs.stop);
+  cs.stop = stop ? stop.id : '';
+  const choices = uniquePool(routes.flatMap(r => r.stops));
+  if (stats) stats.innerHTML = `가본 곳 <strong>${choices.filter(s => isStopDone(s.id)).length}</strong>/${choices.length}`;
+  const faved = isAreaFav(area.id);
+  const hero = $('#dc-hero');
+  if (hero) hero.innerHTML = `<div class="dc-hero-top"><div>
+      <h3>${esc(area.name)}</h3><p class="dc-hero-vibe">산책 → 카페 → 맛집, 한 지역에서 고르는 데이트</p></div>
+      <button type="button" class="dc-hero-fav" data-action="dc-fav" data-area="${esc(area.id)}" aria-label="이 지역 찜하기" aria-pressed="${faved}">${faved ? '♥' : '♡'}</button></div>
+      <div class="dc-hero-facts"><span>📍 중심 반경 약 2.5km</span><span>🔒 ${Object.keys(locks).length}곳 잠금</span></div>`;
+  const status = $('#dc-course-status');
+  const shuffle = $('[data-action="dc-shuffle"]');
+  if (shuffle) shuffle.disabled = cs.status === 'loading' || Object.keys(locks).length === 3;
+  status.textContent = (cs.status === 'loading' ? '주변 장소를 찾고 있어요…' : routes.length ?
+    routes.length + '개 경로 · 잠금은 이 지역의 모든 조합에 유지돼요.' :
+    '세 단계에 필요한 장소가 부족해요. 인근 지역을 검색하거나 다시 시도해 보세요.') + (cs.note ? ' ' + cs.note : '');
+  $('#dc-routes').innerHTML = routes.map((r,i) => `<button type="button" class="dc-route${i === cs.route ? ' on' : ''}" role="tab" aria-selected="${i === cs.route}" data-action="dc-route" data-route="${i}">
+    <b>코스 ${i+1}</b><small>${fmtDist(r.distance || 0)} · 직선 합</small><span>${r.stops.map(s=>esc(s.name)).join(' → ')}</span></button>`).join('');
   const stopsEl = $('#dc-stops');
   if (stopsEl) {
     stopsEl.style.setProperty('--hero-color', area.color);
     stopsEl.innerHTML = area.stops.map(s => {
-      const done = isStopDone(s.id), sel = s.id === stop.id;
+      const done = isStopDone(s.id), sel = s.id === cs.stop, locked = !!locks[Number(s.step)-1];
       const tel = String(s.phone || '').replace(/[^\d+]/g, '');
       const naverQ = `${area.name} ${s.name}`;
-      return `<article class="dc-stop${sel ? ' is-sel' : ''}${done ? ' is-done' : ''}" data-stop="${esc(s.id)}">
+      return `<article class="dc-stop${sel ? ' is-sel' : ''}${done ? ' is-done' : ''}${locked ? ' is-locked' : ''}" data-stop="${esc(s.id)}">
         <div class="dc-step">
           <div class="dc-step-num">${esc(s.step)}</div>
           <div class="dc-step-time">${esc(s.time)}</div>
@@ -2484,17 +2747,19 @@ function renderCourse() {
               <h3 class="dc-stop-name">${esc(s.name)}</h3>
               <span class="dc-stop-cat">${esc(s.cat)}</span>
             </div>
-            <div class="dc-stamp-badge" aria-hidden="true">가봤어요</div>
+            <div class="dc-stop-tools"><div class="dc-stamp-badge" aria-hidden="true">가봤어요</div>
+            <button type="button" class="dc-lock" data-action="dc-lock" data-stage="${Number(s.step)-1}" aria-pressed="${locked}" aria-label="${esc(s.name)} ${locked ? '잠금 해제' : '잠금'}">${locked ? '🔒 잠김' : '🔓 잠금'}</button></div>
           </div>
           <p class="dc-stop-desc">${esc(s.desc)}</p>
-          <div class="dc-stop-meta"><span>★ ${esc(s.rating)}</span><span>🕒 ${esc(s.hours)}</span></div>
+          <div class="dc-stop-meta"><span>${esc(s.source || "지도 등록")}</span><span>🕒 ${esc(s.hours)}</span></div>
           <p class="dc-stop-addr">📍 ${esc(s.addr)}</p>
           <div class="dc-stop-acts">
             <button type="button" class="dc-act dc-stamp-btn" data-action="dc-stamp" data-stop="${esc(s.id)}" aria-pressed="${done ? 'true' : 'false'}">${done ? '✓ 가봤어요 취소' : '○ 가봤어요'}</button>
             <button type="button" class="dc-act dc-map-btn${sel ? ' is-on' : ''}" data-action="dc-map" data-stop="${esc(s.id)}">📍 지도</button>
             <button type="button" class="dc-act dc-add" data-action="dc-add" data-stop="${esc(s.id)}">+ 데이트 일정</button>
             <a class="dc-act dc-link s-naver" href="https://map.naver.com/p/search/${enc(naverQ)}" target="_blank" rel="noopener noreferrer">네이버 지도</a>
-            <a class="dc-act dc-link s-google" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">구글 지도</a>
+            <a class="dc-act dc-link s-google" href="${esc(safeWeb(s.url) || ("https://www.google.com/maps/search/?api=1&query=" + enc(s.name + " " + s.lat + "," + s.lng)))}" target="_blank" rel="noopener noreferrer">구글 지도</a>
+            <a class="dc-act dc-link s-kakao" href="https://map.kakao.com/link/map/${enc(s.name)},${s.lat},${s.lng}" target="_blank" rel="noopener noreferrer">카카오맵</a>
             ${tel ? `<a class="dc-act dc-link dc-tel" href="tel:${esc(tel)}">📞 전화</a>` : ''}
           </div>
         </div>
@@ -2503,10 +2768,10 @@ function renderCourse() {
   }
 
   const panel = $('#dc-map-panel');
-  if (panel) panel.style.setProperty('--hero-color', area.color);
-  const mt = $('#dc-map-title'); if (mt) mt.textContent = `${stop.step}. ${stop.name}`;
-  const ma = $('#dc-map-addr'); if (ma) ma.textContent = stop.addr;
-  const mh = $('#dc-map-hours'); if (mh) mh.textContent = `영업: ${stop.hours} · ★ ${stop.rating}`;
+  if (panel) { panel.style.setProperty('--hero-color', area.color); panel.hidden = !stop; }
+  const mt = $('#dc-map-title'); if (mt) mt.textContent = stop ? `${stop.step}. ${stop.name}` : "";
+  const ma = $('#dc-map-addr'); if (ma) ma.textContent = stop ? stop.addr : "";
+  const mh = $('#dc-map-hours'); if (mh) mh.textContent = stop ? `영업: ${stop.hours} · ${stop.source || "지도 등록"}` : "";
 
   const memoBox = $('#dc-memo-box');
   if (memoBox) memoBox.style.setProperty('--hero-color', area.color);
@@ -2522,7 +2787,7 @@ function renderCourse() {
       memoEl.value = want;
     }
   }
-  syncCourseMap(false);
+  if (stop) syncCourseMap(false);
 }
 
 /* =====================================================================
@@ -2790,28 +3055,16 @@ const actions = {
   },
   'date-mode': t => setDateMode(t.dataset.v),
   'dc-area': t => {
-    const a = areaById(t.dataset.area);
-    if (!a) return;
-    if (cs.area !== a.id) {
-      flushMemo();
-      cs.area = a.id;
-      cs.stop = a.stops[0].id;
-      cs.fittedArea = '';
-    }
-    renderCourse();
+    const r = courseRegions.get(t.dataset.area);
+    if (r && r.id !== cs.area) selectAutoRegion(r);
   },
   'dc-fav-only': () => { cs.favOnly = !cs.favOnly; renderCourse(); },
-  'dc-shuffle': () => {
-    flushMemo();
-    const pool = AREAS.filter(a => a.id !== cs.area);
-    const pick = pool[Math.floor(Math.random() * pool.length)] || AREAS[0];
-    cs.favOnly = false;
-    cs.area = pick.id; cs.stop = pick.stops[0].id; cs.fittedArea = '';
-    renderCourse();
-    const main = $('#main');
-    if (main) main.scrollTo({ top: 0, behavior: document.hidden ? 'auto' : 'smooth' });
-    toast(`🎲 오늘의 코스는 ${pick.name}`);
+  'dc-shuffle': () => rerollCourse(),
+  'dc-route': t => {
+    const n = Number(t.dataset.route);
+    if (currentRoutes()[n]) { cs.route = n; cs.stop = ''; cs.fittedArea = ''; renderCourse(); }
   },
+  'dc-lock': t => toggleCourseLock(Number(t.dataset.stage)),
   'dc-fav': t => toggleAreaFav(t.dataset.area),
   'dc-stamp': t => toggleStopDone(t.dataset.stop),
   'dc-map': t => selectCourseStop(t.dataset.stop, true),
@@ -2925,6 +3178,7 @@ const forms = {
     f.elements.text.value = ''; f.elements.time.value = '';
     f.elements.text.focus();
   },
+  'dc-region-search': (f, fd) => { searchAutoRegion(fd.get('region')); },
   'place-search': (f, fd) => {
     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
     submitPlaceSearch(f, fd);
