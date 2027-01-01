@@ -1,0 +1,266 @@
+{
+  "description": "공개 리뷰 집계 자료의 시점별 스냅샷. 직접 API 조회값이 아니며 네이버 방문자/블로그와 카카오 리뷰는 합산하지 않음.",
+  "updatedAt": "2027-01-01",
+  "records": [
+    {
+      "id": "nv-2024683682",
+      "name": "신성다방",
+      "lat": 37.51178,
+      "lng": 126.89519,
+      "addr": "서울 영등포구 경인로78길 3-14 2층",
+      "detail": "코타츠와 차·도라야끼",
+      "naver": {
+        "visitor": 1248,
+        "blog": 368,
+        "date": "2026-12-08",
+        "source": "https://daejeon.ferrorium.com/p/cafe/2024683682",
+        "place": "https://map.naver.com/p/entry/place/2024683682"
+      },
+      "sns": {
+        "date": "2026-12-27",
+        "source": "https://www.yourfriendinkorea.com/ko/posts/mullae-cafes-guide",
+        "note": "최근 가이드에서 공식 인스타 메뉴 소개 확인(게시일·활동 횟수 미확인)"
+      }
+    },
+    {
+      "id": "nv-1000363410",
+      "name": "극락왕생",
+      "lat": 37.51301,
+      "lng": 126.89292,
+      "addr": "서울 영등포구 경인로77길 14 B1층",
+      "detail": "특색 있는 디저트 카페",
+      "naver": {
+        "visitor": 1078,
+        "blog": 529,
+        "date": "2026-12-08",
+        "source": "https://daejeon.ferrorium.com/p/cafe/1000363410",
+        "place": "https://map.naver.com/p/entry/place/1000363410"
+      }
+    },
+    {
+      "id": "nv-31402467",
+      "name": "입허전",
+      "lat": 37.51392,
+      "lng": 126.89262,
+      "addr": "서울 영등포구 도림로139길 12-1 2층",
+      "detail": "빵과 샌드위치",
+      "naver": {
+        "visitor": 935,
+        "blog": 808,
+        "date": "2026-12-08",
+        "source": "https://daejeon.ferrorium.com/p/cafe/31402467",
+        "place": "https://map.naver.com/p/entry/place/31402467"
+      }
+    },
+    {
+      "id": "nv-1103834138",
+      "name": "메이커스유니온스퀘어",
+      "lat": 37.5156,
+      "lng": 126.89444,
+      "addr": "서울 영등포구 당산로 10 403호",
+      "detail": "시그니처 커피·크로플",
+      "naver": {
+        "visitor": 893,
+        "blog": 603,
+        "date": "2026-12-08",
+        "source": "https://daejeon.ferrorium.com/p/cafe/1103834138",
+        "place": "https://map.naver.com/p/entry/place/1103834138"
+      }
+    },
+    {
+      "id": "nv-1024499349",
+      "name": "치CHI 카페",
+      "lat": 37.51352,
+      "lng": 126.89449,
+      "addr": "서울 영등포구 도림로133길 9 지하1층",
+      "detail": "크림라떼와 디저트",
+      "naver": {
+        "visitor": 580,
+        "blog": 515,
+        "date": "2026-12-08",
+        "source": "https://daejeon.ferrorium.com/p/cafe/1024499349",
+        "place": "https://map.naver.com/p/entry/place/1024499349"
+      }
+    },
+    {
+      "id": "nv-2083548027",
+      "name": "아이스버그 라운지",
+      "lat": 37.51477,
+      "lng": 126.89092,
+      "addr": "서울 영등포구 도림로143길 14 1층",
+      "detail": "레트로 라운지와 티라미수",
+      "naver": {
+        "visitor": 577,
+        "blog": 60,
+        "date": "2026-12-08",
+        "source": "https://daejeon.ferrorium.com/p/cafe/2083548027",
+        "place": "https://map.naver.com/p/entry/place/2083548027"
+      },
+      "sns": {
+        "date": "2026-12-27",
+        "source": "https://www.yourfriendinkorea.com/ko/posts/mullae-cafes-guide",
+        "note": "최근 가이드에서 공식 인스타 메뉴 소개 확인(게시일·활동 횟수 미확인)"
+      }
+    },
+    {
+      "id": "nv-1251057335",
+      "name": "비아트 성수",
+      "lat": 37.54714,
+      "lng": 127.05426,
+      "addr": "서울 성동구 아차산로5길 24-45 2층",
+      "detail": "티라미수·크로플",
+      "naver": {
+        "visitor": 2710,
+        "blog": 1370,
+        "date": "2026-12-08",
+        "source": "https://daejeon.ferrorium.com/p/cafe/1251057335",
+        "place": "https://map.naver.com/p/entry/place/1251057335"
+      }
+    },
+    {
+      "id": "nv-1030871168",
+      "name": "쎈느Scene",
+      "lat": 37.5449,
+      "lng": 127.05345,
+      "addr": "서울 성동구 연무장5길 20 1층",
+      "detail": "공간과 시그니처 커피",
+      "naver": {
+        "visitor": 2296,
+        "blog": 2751,
+        "date": "2026-12-08",
+        "source": "https://daejeon.ferrorium.com/p/cafe/1030871168",
+        "place": "https://map.naver.com/p/entry/place/1030871168"
+      }
+    },
+    {
+      "id": "nv-1935471901",
+      "name": "LOOOP 루프 베이커리 카페",
+      "lat": 37.54425,
+      "lng": 127.05243,
+      "addr": "서울 성동구 연무장5길 9-13 1층",
+      "detail": "베이커리와 루프탑",
+      "naver": {
+        "visitor": 1906,
+        "blog": 2923,
+        "date": "2026-12-08",
+        "source": "https://daejeon.ferrorium.com/p/cafe/1935471901",
+        "place": "https://map.naver.com/p/entry/place/1935471901"
+      }
+    },
+    {
+      "id": "nv-1038370038",
+      "name": "맥파이앤타이거 성수티룸",
+      "lat": 37.54369,
+      "lng": 127.05656,
+      "addr": "서울 성동구 성수이로 97 5층",
+      "detail": "티룸과 쑥 티라미수",
+      "naver": {
+        "visitor": 1792,
+        "blog": 1017,
+        "date": "2026-12-08",
+        "source": "https://daejeon.ferrorium.com/p/cafe/1038370038",
+        "place": "https://map.naver.com/p/entry/place/1038370038"
+      }
+    },
+    {
+      "id": "nv-1613470297",
+      "name": "브루잉 세레모니",
+      "lat": 37.54329,
+      "lng": 127.05518,
+      "addr": "서울 성동구 연무장5가길 22-1 1층",
+      "detail": "스페셜티 필터 커피",
+      "naver": {
+        "visitor": 620,
+        "blog": 679,
+        "date": "2026-12-08",
+        "source": "https://daejeon.ferrorium.com/p/cafe/1613470297",
+        "place": "https://map.naver.com/p/entry/place/1613470297"
+      },
+      "kakao": {
+        "reviews": 168,
+        "date": "2026-12-22",
+        "source": "https://matple.com/place-detail?id=v6eD7O7C"
+      },
+      "sns": {
+        "date": "2026-12-21",
+        "source": "https://www.yourfriendinkorea.com/ko/posts/seongsu-cafes-bakeries-guide",
+        "note": "최근 가이드에서 공식 인스타 행사 소개 확인(게시일·활동 횟수 미확인)"
+      }
+    },
+    {
+      "id": "nv-1202350818",
+      "name": "씬(scene)",
+      "lat": 37.49721,
+      "lng": 126.8429,
+      "addr": "서울 구로구 경인로19길 36-20",
+      "detail": "옛 주택을 개조한 레트로 카페",
+      "naver": {
+        "visitor": 612,
+        "blog": 155,
+        "date": "2026-12-09",
+        "source": "https://daejeon.ferrorium.com/p/cafe/1202350818",
+        "place": "https://map.naver.com/p/entry/place/1202350818"
+      }
+    },
+    {
+      "id": "nv-1871995850",
+      "name": "세븐피트",
+      "lat": 37.49549,
+      "lng": 126.84085,
+      "addr": "서울 구로구 고척로 6-2 1층",
+      "detail": "휘낭시에·에그타르트",
+      "naver": {
+        "visitor": 347,
+        "blog": 92,
+        "date": "2026-12-08",
+        "source": "https://daejeon.ferrorium.com/p/cafe/1871995850",
+        "place": "https://map.naver.com/p/entry/place/1871995850"
+      }
+    },
+    {
+      "id": "nv-38282260",
+      "name": "터틀힙 연남",
+      "lat": 37.55981,
+      "lng": 126.92069,
+      "addr": "서울 마포구 연남로1길 44 1층",
+      "detail": "시즌 케이크",
+      "naver": {
+        "visitor": 5923,
+        "blog": 2769,
+        "date": "2026-12-08",
+        "source": "https://daejeon.ferrorium.com/p/cafe/38282260",
+        "place": "https://map.naver.com/p/entry/place/38282260"
+      }
+    },
+    {
+      "id": "nv-1727492792",
+      "name": "레스피레베이커리카페 서촌",
+      "lat": 37.58277,
+      "lng": 126.97214,
+      "addr": "서울 종로구 효자로13길 40-7",
+      "detail": "소금빵과 브런치",
+      "naver": {
+        "visitor": 3901,
+        "blog": 1936,
+        "date": "2026-12-08",
+        "source": "https://daejeon.ferrorium.com/p/cafe/1727492792",
+        "place": "https://map.naver.com/p/entry/place/1727492792"
+      }
+    },
+    {
+      "id": "nv-1092541154",
+      "name": "미드메 서촌",
+      "lat": 37.57934,
+      "lng": 126.97177,
+      "addr": "서울 종로구 자하문로 36 1층",
+      "detail": "마들렌·케이크",
+      "naver": {
+        "visitor": 1425,
+        "blog": 538,
+        "date": "2026-12-08",
+        "source": "https://daejeon.ferrorium.com/p/cafe/1092541154",
+        "place": "https://map.naver.com/p/entry/place/1092541154"
+      }
+    }
+  ]
+}
