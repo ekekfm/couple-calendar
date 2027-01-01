@@ -2214,7 +2214,7 @@ const AREAS = [
 
 /* ----- 자동 추천 코스: 한 지역의 OSM 후보로 세 단계 조합 ----- */
 const COURSE_STAGES = ['관광지·명소', '카페·디저트', '맛집·술집'];
-const COURSE_RAD = 2500, SIGHT_RAD = 5000, COURSE_CRITERIA = 5;
+const COURSE_RAD = 2500, SIGHT_RAD = 5000, COURSE_CRITERIA = 6;
 const COURSE_COLOR = '#285cb8';
 const courseHash = text => {
   let h = 2166136261;
@@ -2341,6 +2341,61 @@ function dateVenueFeatures(t, stage) {
   if (t['contact:instagram'] || t.instagram) reasons.push('인스타그램 정보 등록');
   return reasons;
 }
+// 리뷰는 네이버 방문자 리뷰와 카카오 리뷰를 따로 표시한다. 스냅샷의 날짜와 출처가
+// 확인된 수치만 점수에 쓰며, API 미연동 지역을 인기순이라고 표시하지 않는다.
+const CAFE_REVIEW_MAX_AGE = 90, CAFE_SNS_MAX_AGE = 30;
+function recentCafeDate(date, maxAge, now = Date.now()) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || ''))) return false;
+  const age = (now - Date.parse(date + 'T00:00:00+09:00')) / 86400000;
+  return Number.isFinite(age) && age >= 0 && age <= maxAge;
+}
+function cafeReview(s, now = Date.now()) {
+  const e = s?.cafeEvidence || {};
+  const n = e.naver, k = e.kakao;
+  const valid = (v, count) => v && Number.isInteger(count) && count >= 0 && safeWeb(v.source) &&
+    recentCafeDate(v.date, CAFE_REVIEW_MAX_AGE, now);
+  // 서로 다른 서비스의 리뷰 수는 더하지 않는다.
+  return { naver: valid(n, n?.visitor) ? n : null, kakao: valid(k, k?.reviews) ? k : null,
+    sns: e.sns && safeWeb(e.sns.source) && recentCafeDate(e.sns.date, CAFE_SNS_MAX_AGE, now) ? e.sns : null };
+}
+function cafeTier(s) {
+  const e = cafeReview(s);
+  return e.naver || e.kakao ? 2 : e.sns ? 1 : 0;
+}
+function cafeWeight(s) {
+  const e = cafeReview(s);
+  // 리뷰 수가 많을수록 추첨 확률을 높이되 플랫폼별 숫자 중 큰 값만 사용한다. 블로그 리뷰는 더하지 않는다.
+  const count = Math.max(e.naver?.visitor ?? 0, e.kakao?.reviews ?? 0);
+  return 1 + Math.sqrt(Math.max(0, count)) * (e.sns ? 1.12 : 1);
+}
+let cafeSignalsPromise = null;
+async function loadCafeSignals() {
+  if (!cafeSignalsPromise) cafeSignalsPromise = (async () => {
+    try {
+      const res = await fetchT('./cafe-signals.json', { cache: 'no-cache' }, 6000);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const j = await res.json();
+      if (!Array.isArray(j.records)) throw new Error('invalid cafe data');
+      return j.records;
+    } catch(e) { cafeSignalsPromise = null; return []; }
+  })();
+  return cafeSignalsPromise;
+}
+function addCafeSignals(pool, records, region) {
+  for (const p of records) {
+    if (!p || !dateVenueOK(p.name) || !Number.isFinite(p.lat) || !Number.isFinite(p.lng) ||
+      haversine(region.lat, region.lon, p.lat, p.lng) > COURSE_RAD) continue;
+    const match = pool[1].find(s => samePlace(s, { id: p.id, name:p.name, lat:p.lat, lng:p.lng }));
+    const s = makeCourseStop({ ...p, kind:'카페·디저트', hours: match?.hours, phone: match?.phone }, 1, match?.id || p.id, '공개 리뷰 자료');
+    if (!s) continue;
+    s.cafeEvidence = { ...(p.naver ? {naver:p.naver} : {}), ...(p.kakao ? {kakao:p.kakao} : {}), ...(p.sns ? {sns:p.sns} : {}) };
+    // 오래된 자료로 인기 배지를 달지 않는다. 장소 자체도 기존 지도 후보에 있을 때만 유지.
+    if (!cafeTier(s)) continue;
+    s.desc = String(p.detail || '데이트 카페 후보').slice(0, 100) + ' · 실제 운영은 방문 전 확인';
+    if (match) pool[1] = pool[1].filter(x => !samePlace(x,match));
+    pool[1].unshift(s);
+  }
+}
 const cachedDateOK = s => !!s && dateVenueOK(s.name);
 const dateQuality = s => s.source === '기존 큐레이션' ? 3300 :
   s.source === '미쉐린' ? 3500 : Math.min(2500, (Array.isArray(s.dateFeatures) ? s.dateFeatures.length : 0) * 850);
@@ -2386,6 +2441,7 @@ function uniquePool(list) {
 }
 async function loadCoursePool(region) {
   if (cs.pools.has(region.id)) return cs.pools.get(region.id);
+  const cafeData = loadCafeSignals();
   // Nominatim은 직접 지역 검색에만 사용. 반경 POI는 한 번의 Overpass 검색으로 모음.
   const around = '(around:' + COURSE_RAD + ',' + region.lat + ',' + region.lon + ')';
   const sightAround = '(around:' + SIGHT_RAD + ',' + region.lat + ',' + region.lon + ')';
@@ -2427,10 +2483,12 @@ async function loadCoursePool(region) {
       }
     }
   }));
+  addCafeSignals(pool, await cafeData, region);
   const savedRoutes = getAuto(region.id).routes;
   const previous = Array.isArray(savedRoutes) ? savedRoutes : [];
   previous.forEach(r => (r && Array.isArray(r.stops) ? r.stops : []).forEach((s, i) => { if (s && i < 3 && (i === 0 ? cachedSightOK(s) : cachedDateOK(s))) pool[i].push(s); }));
   const result = { pool: pool.map((list, i) => uniquePool(list).sort((a,b) =>
+    (i === 1 ? cafeTier(b) - cafeTier(a) || cafeWeight(b) - cafeWeight(a) : 0) ||
     (i > 0 ? dateQuality(b) - dateQuality(a) : 0) ||
     haversine(region.lat, region.lon, a.lat, a.lng) - haversine(region.lat, region.lon, b.lat, b.lng)).slice(0, 24)),
     osmOK };
@@ -2443,6 +2501,9 @@ const cachedSightOK = s => !!s && s.sightEligible === true && sightNameOK(s.name
 function buildAutoRoutes(pool, locks = {}, previous = null, randomize = false) {
   const stages = pool.map((list, i) => locks[i] ? [locks[i]] : uniquePool(i === 0 ? list.filter(cachedSightOK) : list.filter(cachedDateOK)));
   if (stages.some(l => !l.length)) return [];
+  // 카페별로 한 번만 가중 랜덤 순번을 정한다. 조합 수가 많다고 특정 카페가
+  // 과도하게 당첨되지는 않으며 같은 지역 내에서 리뷰 상위 후보의 확률이 높다.
+  const cafeLottery = new Map(stages[1].map(s => [s.id, -Math.log(Math.max(1e-12, Math.random())) / cafeWeight(s)]));
   const candidates = [];
   for (const a of stages[0]) for (const b of stages[1]) for (const c of stages[2]) {
     if (samePlace(a,b) || samePlace(a,c) || samePlace(b,c)) continue;
@@ -2460,7 +2521,16 @@ function buildAutoRoutes(pool, locks = {}, previous = null, randomize = false) {
     if (!eligible.length) break;
     // 첫 코스는 거리/변경 수 우선, 이후 새로운 장소 조합을 최대한 보여준다.
     const diversity = r => r.stops.reduce((n,s,j) => n + (!locks[j] && !used[j].has(s.id) ? 1 : 0), 0);
-    if (i) eligible.sort((a,b) => diversity(b)-diversity(a) || b.changed-a.changed || a.score-b.score);
+    eligible.sort((a,b) => {
+      const x = a.stops[1], y = b.stops[1];
+      // 가능한 한 서로 다른 카페 5곳, 리뷰가 확인된 후보를 먼저 사용.
+      const newCafe = s => !locks[1] && !used[1].has(s.id);
+      const changedCafe = s => !locks[1] && previous && !samePlace(s,previous.stops[1]);
+      return Number(newCafe(y))-Number(newCafe(x)) || cafeTier(y)-cafeTier(x) ||
+        (randomize ? Number(!!changedCafe(y))-Number(!!changedCafe(x)) : 0) ||
+        (cafeTier(x) || cafeTier(y) ? cafeLottery.get(x.id)-cafeLottery.get(y.id) : 0) ||
+        (i ? diversity(b)-diversity(a) : 0) || (randomize ? b.changed-a.changed : 0) || a.score-b.score;
+    });
     const pick = eligible[0];
     result.push({ stops: pick.stops, distance: Math.round(pick.dist) });
     seen.add(routeKey(pick)); pick.stops.forEach((s,j) => used[j].add(s.id));
@@ -2621,7 +2691,7 @@ function buildCoursePane() {
         <textarea id="dc-memo" maxlength="500" placeholder="예: 주말 3시에 만나기, 저녁 웨이팅 미리 확인하기"></textarea>
         <p class="dc-memo-hint">입력하면 둘 다 보이게 자동 저장돼요.</p>
       </section>
-      <p class="dc-source">장소·좌표 © OpenStreetMap 기여자 · 미쉐린 목록(2026-11-09 기준) · 일부 기존 큐레이션<br>거리: 직선거리 합산(실제 도보 경로와 다름). 추천 코스는 SNS 실시간 인기 순위가 아닌 장소 정보 기반이며, 최근 사진·후기와 영업·예약은 방문 전 확인.</p>
+      <p class="dc-source">장소·좌표 © OpenStreetMap 기여자 · 미쉐린 목록(2026-11-09 기준) · 일부 기존 큐레이션<br>거리: 직선거리 합산(실제 도보 경로와 다름). 카페는 공개 리뷰 집계(시점별 자료)로 가중 추첨하며 SNS 최근 소개는 보조 자료입니다. 네이버·카카오 실시간 리뷰 API는 미연동 상태예요. 자료가 없는 지역은 지도 후보로 추천하며 최신 리뷰·영업 여부를 방문 전 확인해 주세요.</p>
     </div>`;
 }
 
@@ -2782,9 +2852,9 @@ function renderCourse() {
   const faved = isAreaFav(area.id);
   const hero = $('#dc-hero');
   if (hero) hero.innerHTML = `<div class="dc-hero-top"><div>
-      <h3>${esc(area.name)}</h3><p class="dc-hero-vibe">관광 명소 → 개성 있는 카페 → 특색 있는 맛집</p></div>
+      <h3>${esc(area.name)}</h3><p class="dc-hero-vibe">관광 명소 → 리뷰 많은 카페 → 특색 있는 맛집</p></div>
       <button type="button" class="dc-hero-fav" data-action="dc-fav" data-area="${esc(area.id)}" aria-label="이 지역 찜하기" aria-pressed="${faved}">${faved ? '♥' : '♡'}</button></div>
-      <div class="dc-hero-facts"><span>📍 대형 프랜차이즈 제외 · 개성 있는 장소 우선</span><span>🔒 ${Object.keys(locks).length}곳 잠금</span></div>`;
+      <div class="dc-hero-facts"><span>📍 대형 프랜차이즈 제외 · 리뷰 우선 랜덤</span><span>🔒 ${Object.keys(locks).length}곳 잠금</span></div>`;
   const status = $('#dc-course-status');
   const shuffle = $('[data-action="dc-shuffle"]');
   if (shuffle) shuffle.disabled = cs.status === 'loading' || Object.keys(locks).length === 3;
@@ -2800,6 +2870,12 @@ function renderCourse() {
       const done = isStopDone(s.id), sel = s.id === cs.stop, locked = !!locks[Number(s.step)-1];
       const tel = String(s.phone || '').replace(/[^\d+]/g, '');
       const naverQ = `${area.name} ${s.name}`;
+      const e = cafeReview(s);
+      const cafeReviews = s.step === '2' ? `<div class="dc-stop-meta dc-review-meta">
+        ${e.naver ? `<a target="_blank" rel="noopener noreferrer" href="${esc(safeWeb(e.naver.source))}">네이버 방문자 리뷰 ${e.naver.visitor.toLocaleString('ko-KR')}건 · ${esc(e.naver.date)} 집계</a>` : ''}
+        ${e.kakao ? `<a target="_blank" rel="noopener noreferrer" href="${esc(safeWeb(e.kakao.source))}">카카오 리뷰 ${e.kakao.reviews.toLocaleString('ko-KR')}건 · ${esc(e.kakao.date)} 집계</a>` : ''}
+        ${e.sns ? `<a target="_blank" rel="noopener noreferrer" href="${esc(safeWeb(e.sns.source))}">SNS 소개 자료 · ${esc(e.sns.date)}</a>` : ''}
+        ${!e.naver && !e.kakao ? '<span>리뷰 수 미확인 · 지도 후보</span>' : '<span>공개 집계 자료 · 실시간 아님</span>'}</div>` : '';
       return `<article class="dc-stop${sel ? ' is-sel' : ''}${done ? ' is-done' : ''}${locked ? ' is-locked' : ''}" data-stop="${esc(s.id)}">
         <div class="dc-step">
           <div class="dc-step-num">${esc(s.step)}</div>
@@ -2815,13 +2891,14 @@ function renderCourse() {
             <button type="button" class="dc-lock" data-action="dc-lock" data-stage="${Number(s.step)-1}" aria-pressed="${locked}" aria-label="${esc(s.name)} ${locked ? '잠금 해제' : '잠금'}">${locked ? '🔒 잠김' : '🔓 잠금'}</button></div>
           </div>
           <p class="dc-stop-desc">${esc(s.desc)}</p>
+          ${cafeReviews}
           <div class="dc-stop-meta"><span>${esc(s.source || "지도 등록")}</span><span>🕒 ${esc(s.hours)}</span></div>
           <p class="dc-stop-addr">📍 ${esc(s.addr)}</p>
           <div class="dc-stop-acts">
             <button type="button" class="dc-act dc-stamp-btn" data-action="dc-stamp" data-stop="${esc(s.id)}" aria-pressed="${done ? 'true' : 'false'}">${done ? '✓ 가봤어요 취소' : '○ 가봤어요'}</button>
             <button type="button" class="dc-act dc-map-btn${sel ? ' is-on' : ''}" data-action="dc-map" data-stop="${esc(s.id)}">📍 지도</button>
             <button type="button" class="dc-act dc-add" data-action="dc-add" data-stop="${esc(s.id)}">+ 데이트 일정</button>
-            <a class="dc-act dc-link s-naver" href="https://map.naver.com/p/search/${enc(naverQ)}" target="_blank" rel="noopener noreferrer">네이버 지도</a>
+            <a class="dc-act dc-link s-naver" href="${esc(safeWeb(e.naver?.place) || ("https://map.naver.com/p/search/" + enc(naverQ)))}" target="_blank" rel="noopener noreferrer">네이버 지도</a>
             <a class="dc-act dc-link s-google" href="${esc(safeWeb(s.url) || ("https://www.google.com/maps/search/?api=1&query=" + enc(s.name + " " + s.lat + "," + s.lng)))}" target="_blank" rel="noopener noreferrer">구글 지도</a>
             <a class="dc-act dc-link s-kakao" href="https://map.kakao.com/link/map/${enc(s.name)},${s.lat},${s.lng}" target="_blank" rel="noopener noreferrer">카카오맵</a>
             ${s.step !== '1' ? `<a class="dc-act dc-link" href="https://search.naver.com/search.naver?where=blog&query=${enc(area.name + ' ' + s.name + ' 후기')}" target="_blank" rel="noopener noreferrer">사진·블로그 후기</a>
