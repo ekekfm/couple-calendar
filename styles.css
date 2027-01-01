@@ -622,3 +622,7 @@ pre.code { background: var(--soft); border-radius: 12px; padding: 12px; font-siz
 #date-course-pane .dc-pin b {background:var(--dc-accent);color:#fff;}
 #date-course-pane .dc-stop-cat,#date-course-pane .dc-tel {color:var(--dc-accent);}
 #dc-stats strong {color:#1f2030;}
+
+/* Review snapshots stay legible and distinguish verified count from fallback. */
+#date-course-pane .dc-review-meta { display:flex; flex-direction:column; align-items:flex-start; gap:5px; margin:10px 0 5px; padding:9px 10px; border:1px solid var(--dc-border); border-radius:10px; background:var(--dc-card); color:var(--dc-muted); overflow-wrap:anywhere; }
+#date-course-pane .dc-review-meta a { color:var(--dc-accent); font-weight:700; text-decoration:underline; text-underline-offset:3px; }
